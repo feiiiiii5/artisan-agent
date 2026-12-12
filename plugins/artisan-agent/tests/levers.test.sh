@@ -179,7 +179,7 @@ test_adding_work_shows_a_one_line_approval_and_records_nothing_until_approved() 
 
 test_an_approved_addition_joins_the_scope_and_the_budget_includes_both_estimates() {
   setup_levers
-  "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --title "Fix the parser" --expected-files c/ --approve >/dev/null
+  "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --title "Fix the parser" --expected-files c.sh --approve >/dev/null
   assert_eq '["1","3"]' "$(jq -c '.plan.scope' "$RUN_DIR/state.json")"
   assert_eq 0.9 "$(state_get '.plan.estimate_usd')"
   assert_eq 1.13 "$(state_get '.plan.budget_usd')"
@@ -211,16 +211,47 @@ test_an_approved_addition_without_expected_files_is_refused_and_records_nothing(
   local out=
   out=$("$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4)
   assert_contains "$out" "--expected-files"
-  "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files c/,d.sh --approve >/dev/null
-  assert_eq '["c/","d.sh"]' "$(state_get '.plan.tickets["3"].expected_files' | jq -c .)"
+  "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files c.sh,d.sh --approve >/dev/null
+  assert_eq '["c.sh","d.sh"]' "$(state_get '.plan.tickets["3"].expected_files' | jq -c .)"
+}
+
+test_an_addition_naming_a_directory_in_expected_files_is_refused_and_records_nothing() {
+  setup_levers
+  mkdir -p "$PROJECT/tools"
+  local before= err= f=
+  before=$(state_sum)
+  # A trailing "/" (there or not), and a path that is a directory without one.
+  for f in tests/ c.sh,tools; do
+    assert_status 6 "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files "$f" --approve
+    assert_status 6 "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files "$f"
+  done
+  err=$("$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files c.sh,tools 2>&1 >/dev/null || true)
+  assert_contains "$err" "tools is a directory"
+  assert_eq "$before" "$(state_sum)" "nothing recorded"
+  [ ! -e "$RUN_DIR/levers/add-3.json" ] || fail "no lever request is left"
+}
+
+test_an_addition_overlapping_most_of_the_queue_warns_and_names_the_held_tickets() {
+  setup_levers '["1","2"]'
+  local err=
+  # One of the two queued tickets is not most of them.
+  err=$("$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files a/x.sh 2>&1 >/dev/null)
+  assert_eq "" "$err"
+  # Both: the preview warns, and so does the approval, which still records.
+  err=$("$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files a/x.sh,b/y.sh 2>&1 >/dev/null)
+  assert_contains "$err" "overlaps 2 of the 2 queued tickets"
+  assert_contains "$err" "#1, #2"
+  err=$("$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files a/x.sh,b/y.sh --approve 2>&1 >/dev/null)
+  assert_contains "$err" "#1, #2"
+  assert_eq queued "$(state_get '.tickets["3"].status')"
 }
 
 test_a_ticket_added_mid_run_dispatches_in_the_next_wave_ahead_of_lower_priority_tickets() {
   setup_levers '["1","2"]'
-  "$L" add "$RUN_DIR" 4 --model claude-sonnet-5-5 --estimate-usd 0.25 --expected-files d/ --approve >/dev/null
+  "$L" add "$RUN_DIR" 4 --model claude-sonnet-5-5 --estimate-usd 0.25 --expected-files d.sh --approve >/dev/null
   assert_eq "4 1 2" "$("$SCRIPTS/reconcile.sh" "$RUN_DIR" | tr '\n' ' ' | sed 's/ $//')" "the added ticket leads the frontier"
   # An explicit lower priority than a later addition sorts below it.
-  "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.25 --priority 5 --expected-files c/ --approve >/dev/null
+  "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.25 --priority 5 --expected-files c.sh --approve >/dev/null
   assert_eq "3 4 1 2" "$("$SCRIPTS/reconcile.sh" "$RUN_DIR" | tr '\n' ' ' | sed 's/ $//')"
 }
 
@@ -230,7 +261,7 @@ test_an_addition_made_while_a_wave_holds_the_lock_joins_at_the_orchestrators_swe
   orch=$(start_worker)
   "$SCRIPTS/state.sh" unlock "$RUN_DIR"
   "$SCRIPTS/state.sh" lock "$RUN_DIR" "$orch"
-  ( unset ARTISAN_WRITER_PID; "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files c/ --approve >"$TEST_TMPDIR/out" )
+  ( unset ARTISAN_WRITER_PID; "$L" add "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.4 --expected-files c.sh --approve >"$TEST_TMPDIR/out" )
   assert_contains "$(cat "$TEST_TMPDIR/out")" "orchestrator holds the state lock"
   assert_eq '["1"]' "$(jq -c '.plan.scope' "$RUN_DIR/state.json")"
   ARTISAN_WRITER_PID=$orch "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard
