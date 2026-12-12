@@ -219,7 +219,7 @@ sweep_worktrees() {
 remove_branch() {
   local b=$1 wt= where= tip=
   tip=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$b^{commit}") || return 0
-  wt=$(worktrees | awk -F'\t' -v b="$b" '$1 == b {print $2; exit}')
+  wt=$(worktrees | awk -F'\t' -v b="$b" '$1 == b {print $2; exit}') # portable: a branch name, no newline
   [ -z "$wt" ] || [ "$wt" != "$MAIN" ] || return 0
   where=${wt:-$b}
   if [ -n "$wt" ] && dirty "$wt"; then echo "tidy: kept $where: uncommitted work"; return 0; fi
@@ -235,7 +235,7 @@ if [ -n "$ended" ]; then
   sweep_worktrees
   for b in $(get -r '[(.tickets // {})[] | .branch // empty] | unique[]'); do
     # A worktree left on it is dirty or another run's.
-    wt=$(worktrees | awk -F'\t' -v b="$b" '$1 == b {print $2; exit}')
+    wt=$(worktrees | awk -F'\t' -v b="$b" '$1 == b {print $2; exit}') # portable: a branch name, no newline
     if [ -n "$wt" ]; then
       echo "tidy: kept $b: checked out in $wt"
       continue

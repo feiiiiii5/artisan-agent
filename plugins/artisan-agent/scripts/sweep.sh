@@ -392,7 +392,7 @@ sweep() {
             else .tickets[$a].questions = ((.tickets[$a].questions // [])
                    + [{ticket: $n, blocking: false, state: "open", raised_by: "finding", from: $t, at: $now}]) end)' \
       --arg t "$ticket" --argjson seen "$seen" --argjson total "$total" --argjson now "$now" \
-      --rawfile raw /dev/stdin < <(awk -v from="$seen" -v to="$total" 'NR > from && NR <= to' "$f")
+      --rawfile raw /dev/stdin < <(awk -v from="$seen" -v to="$total" 'NR > from && NR <= to' "$f") # portable: numbers only
   done
 
   state_finish "$RUN_DIR" "$tmp" '.costs.workers_usd = ([.tickets[].cost_usd // 0] | add // 0)

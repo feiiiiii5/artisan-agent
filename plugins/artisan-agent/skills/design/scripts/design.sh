@@ -370,7 +370,7 @@ put_step_file() {
   dest="docs/journeys/screenshots/$step.${src##*.}"
   git -C "$wt" ls-files -- docs/journeys/screenshots \
     | awk -v s="docs/journeys/screenshots/$step." 'index($0, s) == 1 && index(substr($0, length(s) + 1), ".") == 0' \
-    | while IFS= read -r old; do git -C "$wt" rm -q -f -- "$old"; done
+    | while IFS= read -r old; do git -C "$wt" rm -q -f -- "$old"; done # portable: a step or branch name, no newline
   mkdir -p "$wt/docs/journeys/screenshots"
   cp "$src" "$wt/$dest"
   git -C "$wt" add -- "$dest"
@@ -514,7 +514,7 @@ Retry when origin is reachable, or pass --no-fetch to check against $base as las
   # A screenshot per changed step, on the feature branch beside the journeys.
   links="$(main_root)/.artisan-agent/designs/$slug/tool-links"
   while IFS= read -r s; do
-    f=$(git ls-tree -r --name-only "$feature" -- docs/journeys/screenshots | awk -v s="docs/journeys/screenshots/$s." 'index($0, s) == 1 && index(substr($0, length(s) + 1), ".") == 0 { print; exit }')
+    f=$(git ls-tree -r --name-only "$feature" -- docs/journeys/screenshots | awk -v s="docs/journeys/screenshots/$s." 'index($0, s) == 1 && index(substr($0, length(s) + 1), ".") == 0 { print; exit }') # portable: a step or branch name, no newline
     [ -n "$f" ] || missing="$missing $s"
     shots+="  - \`$s\`: \`$f\` on \`$feature\`"
     [ -s "$links/$s" ] && shots+=" (tool: $(cat "$links/$s"))"
@@ -560,7 +560,7 @@ cmd_retire() {
   # The prototype: any worktree on its branch first, then the branch (never merged).
   while IFS= read -r wt; do
     [ "$wt" = "$root" ] || git worktree remove --force "$wt" || die "could not remove the prototype worktree $wt"
-  done < <(git worktree list --porcelain | awk -v b="refs/heads/$proto" '/^worktree /{w=substr($0,10)} $0=="branch " b{print w}')
+  done < <(git worktree list --porcelain | awk -v b="refs/heads/$proto" '/^worktree /{w=substr($0,10)} $0=="branch " b{print w}') # portable: a step or branch name, no newline
   git worktree prune
   if has_branch "$proto"; then git branch -D -q "$proto" >/dev/null || die "could not delete $proto"; fi
 

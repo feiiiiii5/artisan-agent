@@ -13,7 +13,7 @@ toy_project() {
   cat >coverage-tool <<'TOOL'
 total=$(grep -c . functions)
 covered=$(cat tests/* | sort -u | grep -c -x -F -f functions)
-percent=$(awk -v c="$covered" -v t="$total" 'BEGIN { printf "%.2f", 100 * c / t }')
+percent=$(awk -v c="$covered" -v t="$total" 'BEGIN { printf "%.2f", 100 * c / t }') # portable: numbers only
 printf '{"files": [{"file": "x", "percent_covered": "1.00"}], "percent_covered": "%s"}\n' "$percent" >coverage.json
 TOOL
 }

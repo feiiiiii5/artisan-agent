@@ -127,7 +127,7 @@ edited_paths() {
 # True unless a Write/Edit to a path matching $3 comes before the first to $2.
 # (Edits made through Bash leave no path here; red_before_commit covers them.)
 not_edited_before() {
-  edited_paths "$1" | awk -v a="$2" -v b="$3" '
+  edited_paths "$1" | awk -v a="$2" -v b="$3" ' # portable: single-line arguments
     $0 ~ a && !ia { ia = NR } $0 ~ b && !ib { ib = NR }
     END { exit !(!ib || (ia && ia < ib)) }'
 }

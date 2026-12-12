@@ -62,7 +62,7 @@ jq -n --argjson v "$(cat "$view")" '$v'
 jq -n --arg body "$(cat body.md)" '$body'
 jq -n --argjson v $(cat f.json) '$v'
 jq -n --argjson v "$(< f.json)" '$v'
-jq -n --argjson lines "$(awk -v from="$seen" 'NR > from' "$f" | jq -Rn '[inputs]')" '$lines'
+jq -n --argjson lines "$(tail -n +2 "$f" | jq -Rn '[inputs]')" '$lines'
 SH
   cat >"$d/good.sh" <<'SH'
 jq -n --slurpfile v "$view" '$v[0]'
@@ -74,7 +74,7 @@ SH
 $d/bad.sh:2:jq -n --arg body \"\$(cat body.md)\" '\$body'
 $d/bad.sh:3:jq -n --argjson v \$(cat f.json) '\$v'
 $d/bad.sh:4:jq -n --argjson v \"\$(< f.json)\" '\$v'
-$d/bad.sh:5:jq -n --argjson lines \"\$(awk -v from=\"\$seen\" 'NR > from' \"\$f\" | jq -Rn '[inputs]')\" '\$lines'" "$out"
+$d/bad.sh:5:jq -n --argjson lines \"\$(tail -n +2 \"\$f\" | jq -Rn '[inputs]')\" '\$lines'" "$out"
 }
 
 test_the_check_flags_tracker_responses_scope_maps_and_the_recorded_gate() {
