@@ -137,6 +137,8 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/headless-lib.sh"   # headless_args: never a permission prompt (#187)
 # shellcheck source=lib/adr-lib.sh
 . "$SCRIPT_DIR/lib/adr-lib.sh"   # governing_adrs: the ADRs the verifier judges against (#613)
+# shellcheck source=lib/process-skills.sh
+. "$SCRIPT_DIR/lib/process-skills.sh"   # PROCESS_SKILLS: the calls the process check requires (#453)
 state_require_jq
 
 DEFAULT_MODEL=claude-sonnet-5-5
@@ -269,13 +271,14 @@ cmd_start() {
   # The claim holds the claimer's pid and is cleared if it ends before the
   # verifier is recorded; once recorded, the state file answers instead.
   local claim="$RUN_DIR/verify/claims/$t.$v"
-  mkdir -p "$RUN_DIR/verify/claims"
-  if ! mkdir "$claim" 2>/dev/null; then
+  # The claim is the pid file, created exclusively by the shell (noclobber), not
+  # the folder: uutils mkdir lets two concurrent calls both create one (#856).
+  mkdir -p "$claim"
+  if ! (set -C; echo $$ >"$claim/pid") 2>/dev/null; then
     echo "verify.sh: #$t's verifier $v is being started by another call; not starting another" >&2
     started_pid "$t" "$v"
     return 0
   fi
-  echo $$ >"$claim/pid"
   trap 'rm -rf "'"$claim"'"' EXIT
 
   local criteria= base= ib= wt= id= prompt= cfile= repo= title= path= expected= result= model= estimate= minutes= ref= suite=
@@ -423,16 +426,24 @@ cmd_start() {
     # verifier judges it through selection.sh risk, which runs the extra
     # tests (the full suite when high) and writes what ran for the judge.
     if [ -n "$riskout" ]; then
-      printf -- '- The change risk (ADR 0008). Run this one command before the checks above, from your checkout. It judges the change risk on %s, applies the risk floors, runs the extra tests the judgment names (the full suite when the risk is high) and writes what ran where the judge reads it. A red run of it makes every criterion unmet; never run those tests again yourself:\n' "claude-sonnet-5-5"
+      printf -- '- The change risk (ADR 0008). Run this one command before the checks above, from your checkout. It judges the change risk on %s, applies the risk floors, runs the extra tests the judgment names (the full suite when the risk is high, unless the recorded checks below run it: then it says so and runs none) and writes what ran where the judge reads it. A red run of it makes every criterion unmet; never run those tests again yourself:\n' "claude-sonnet-5-5"
       local rfloor=""
       rfloor=$(get -r --arg t "$t" '.plan.tickets[$t].risk_floor? // "" | select(IN("low", "medium", "high")) // ""')
       local tighten=""
       tighten=$(get -r '[(.misses // [])[] | "#\(.ticket // "?") missed \(.test // "the full suite")"] | first // ""')
-      printf '    $ %q risk --base %q --head %q --ticket %q --config %q%s%s%s%s --out %q\n' "$PLUGIN_DIR/scripts/selection.sh" \
+      # On a local gate the recorded checks below run the suite when it is one
+      # of them or all of them joined (#851): the risk step leaves a high
+      # risk's full suite to them, so it runs once. A part this machine can't
+      # run is the worker's CI run's, as for the checks.
+      local incheck=""
+      if [ -n "$suite" ] && [ "$gate" != ci ] \
+        && { jq -e --arg s "$suite" 'any(.checks[]?; .command == $s)' <<<"$checks" >/dev/null \
+          || [ "$("$SCRIPT_DIR/checks.sh" suite --file "$std" 2>/dev/null)" = "$suite" ]; }; then incheck=" --suite-in-checks"; fi
+      printf '    $ %q risk --base %q --head %q --ticket %q --config %q%s%s%s%s%s --out %q\n' "$PLUGIN_DIR/scripts/selection.sh" \
         "$base" "$tip" "$tfile" "$MAIN/.artisan-agent/config.yml" "$([ -z "$suite" ] || printf ' --suite %q' "$suite")" \
         "$([ -z "$rfloor" ] || printf ' --risk-floor %s' "$rfloor")" \
         "$([ -z "$tighten" ] || printf ' --tighten %q' "$tighten")" \
-        "$([ ! -s "$RUN_DIR/learned-floor.txt" ] || printf ' --learned %q' "$RUN_DIR/learned-floor.txt")" "$RUN_DIR/$riskout"
+        "$([ ! -s "$RUN_DIR/learned-floor.txt" ] || printf ' --learned %q' "$RUN_DIR/learned-floor.txt")" "$incheck" "$RUN_DIR/$riskout"
     fi
     # A journey-step ticket's built screenshots (#333): the verifier compares
     # each with its design screenshot and lists what differs; the judge
@@ -454,6 +465,7 @@ cmd_start() {
     fi
     printf -- '- A criterion measured on the run'"'"'s PR or CI run after merge (a PR run'"'"'s wall time or duration, a run id, a PR'"'"'s CI timing): mark it "met": "human" with evidence.why saying it is measured after merge. No one in the run can observe it; it moves to the Human check and does not fail the ticket.\n'
     printf -- '- A criterion about CI, the merge gate or the PR ("CI green", "the PR shows / lists …", "merge gate green"): mark it "met": "gate" and don'"'"'t judge it. Workers never open PRs and the merge gate runs after you, so nothing in this checkout can show it; wave.sh merge'"'"'s gate is what satisfies it. Never for a criterion about code that runs CI or the merge gate: judge that one.\n'
+    printf -- '- A criterion with a time limit, a repeat count or a load condition names a proof command in backticks. The worker'"'"'s record holds that command and its output in the criterion'"'"'s evidence.checks; judge the output against the limit, and don'"'"'t run the measurement yourself. The output is copied into your evidence for you.\n'
     printf -- '- The acceptance criteria, verbatim and in order (also in %s):\n' "$cfile"
     if [ -n "$clisted" ]; then printf '%s\n' "$clines"
     else printf '%s' "$criteria" | jq -r 'to_entries[] | "  \(.key + 1). \(.value)"'; fi
@@ -661,7 +673,7 @@ CONTRACT_FILTER='
          elif $rec == "" then "the record names no plugin version (the run'"'"'s is \($run))"
          elif $rec != $run then "the record names plugin version \($rec), the run'"'"'s is \($run)"
          else empty end),
-        (["mattpocock-skills:tdd", "mattpocock-skills:code-review"][] | select(. as $n | $sk | index($n) | not)
+        (($required_skills | split(" "))[] | select(. as $n | $sk | index($n) | not)
           | "the record shows no \(.) invocation (skills: \($sk | if length == 0 then "none" else join(", ") end))") ] end;
   # What the verifier saw differ between a built screenshot and its design
   # screenshot (#333): never a verdict; unsure, and the Human check decides.
@@ -885,6 +897,10 @@ cmd_judge() {
         | .evidence = ((.evidence | objects // {})
             + {why: "no built screenshot stored in the run folder for \($missing | join(", ")) (built-screenshot.sh capture puts it there and in the record'"'"'s built_screenshots)"})
       end)') || die "could not apply the built screenshots to #$t's criteria"
+  # A measured criterion (#815): the output of the proof command it names,
+  # from the worker's record, goes into its evidence; without it, unmet.
+  acc=$(printf '%s' "$acc" | python3 -I "$SCRIPT_DIR/lib/criteria.py" proof "$record") \
+    || die "could not add the proof commands' output to #$t's criteria"
   # A red recorded check: every criterion marked met that cites it is unmet;
   # one no criterion cites leaves no criterion shown met, nor any left to a
   # Human check or the merge gate (a broken build is not passed on to the
@@ -927,11 +943,36 @@ cmd_judge() {
   if [ -n "$risk_file" ]; then
     risk=$(jq -c 'if type == "object" then . else error("not a record") end' "$RUN_DIR/$risk_file" 2>/dev/null) \
       || risk='{"risk": null, "reason": "not judged: the verifier did not run the change-risk step", "ran": "none"}'
+    # ran: checks (#851): the suite ran once, in the recorded checks, each
+    # under its own command: the one check the suite is, or all of them when
+    # it joins them. The record then names it as what ran, with the local
+    # outcome: passed only when each part this machine runs has a result and
+    # passed, else failed names the first that does not. Parts this machine
+    # can't run are the worker's CI run's (left_to_ci); a suite that is all
+    # of them ran none here.
+    risk=$(jq -c --argjson res "$cres" --argjson ck "$ck" '
+      if .ran == "checks" then
+        . as $r | ($ck.ci_only // []) as $ci | ($ck.commands + $ci) as $all
+        | (if any($all[]; . == $r.command) then [$r.command] else $all end) as $cmds
+        | [$cmds[] | select(. as $c | $ci | index($c) | not)] as $local
+        | [$cmds[] | select(. as $c | $ci | index($c))] as $toci
+        | [$local[] as $c | {command: $c, result: ([$res.results[]? | select(.command == $c and .ci != true)] | first)}] as $parts
+        | ([$parts[] | select(.result.passed != true)] | first) as $bad
+        | (if $toci == [] then {} else {left_to_ci: $toci} end) as $lc
+        | if $cmds != [] and $local == [] then
+            del(.command) + {ran: "none", why: "the full suite runs only on CI: the worker'"'"'s CI run stands for it"} + $lc
+          else
+            . + {ran: "suite"} + $lc
+            + if $parts == [] then {exit_code: null, passed: false, failed: .command}
+              elif $bad == null then {exit_code: 0, passed: true}
+              else {exit_code: $bad.result.exit_code, passed: false, failed: $bad.command} end
+          end
+      else . end' <<<"$risk") || die "could not read the suite's outcome into the change risk of #$t"
     acc=$(printf '%s' "$acc" | jq -c --argjson r "$risk" '
       if $r.ran == "none" or $r.passed != false then . else
         map(.met = false | del(.human) | del(.gate)
           | .evidence = ((.evidence | objects // {})
-              + {why: "the change-risk step'"'"'s \(if $r.ran == "suite" then "full suite" else "extra tests" end) failed: `\($r.command)` exited \($r.exit_code)"}))
+              + {why: "the change-risk step'"'"'s \(if $r.ran == "suite" then "full suite" else "extra tests" end) failed: `\($r.failed // $r.command)` \(if $r.exit_code == null then "was not run by the recorded checks" else "exited \($r.exit_code)" end)"}))
       end') || die "could not apply the change risk to #$t's criteria"
     apply 'attempt_cost($t; "verify.\($v).risk"; $c)
       | .costs.workers_usd = ([.tickets[].cost_usd // 0] | add // 0)
@@ -947,7 +988,7 @@ cmd_judge() {
   contract="$RUN_DIR/verify/$t.$n.evidence.json"
   jq -n --arg t "$t" --argjson n "$n" --argjson v "$v" --arg commit "$commit" --arg base "$base" \
     --arg shortstat "$shortstat" --arg files "$files" --argjson now "$(state_now)" \
-    --arg model "$vmodel" \
+    --arg model "$vmodel" --arg required_skills "$PROCESS_SKILLS" \
     --slurpfile st "$FILE" --slurpfile verdict "$verdict" \
     --argjson acc "$acc" --argjson record "$record_json" --argjson checks "$cres" --argjson integ "$integ" --argjson risk "$risk" \
     '$st[0] | ($verdict[0]) as $verdict | '"$CONTRACT_FILTER" >"$contract" \

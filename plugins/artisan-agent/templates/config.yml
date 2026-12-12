@@ -357,6 +357,9 @@ main_checkout_runtime: []
 #   advisory_skills: [codezempic:thicc-check]
 end_gate:
   auto_merge: false
+  # The command that tags and publishes a release, run at the merged default
+  # branch after 'approve, merge and release' (#861). Empty: no release step.
+  release_command:
   advisory_skills: []
   advisory_budget_usd: 1.00
   advisory_timeout_minutes: 10

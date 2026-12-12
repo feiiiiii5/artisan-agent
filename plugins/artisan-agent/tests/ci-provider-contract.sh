@@ -305,3 +305,20 @@ test_contract_checklist_prints_one_row_per_item_and_changes_nothing() {
   assert_eq 13 "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" "header, rule and 11 items"
   assert_eq "$before" "$(contract_files "$d")"
 }
+
+test_contract_checklist_items_are_the_tables_rows_as_json_and_change_nothing() {
+  fixture_setup
+  local d="" before="" items="" table=""
+  d=$(fixture_repo uses)
+  before=$(contract_files "$d")
+  items=$(cp_ checklist-items "$d") || fail "checklist-items failed"
+  table=$(cp_ checklist "$d")
+  assert_eq 11 "$(jq length <<<"$items")" "11 items"
+  assert_eq '[]' "$(jq -c '[.[] | select((.status | IN("present", "missing", "n/a")) | not)]' <<<"$items")" "each item present, missing or n/a"
+  assert_eq '[]' "$(jq -c '[.[] | select(.item == "" or .anchor == "" or .how == "")]' <<<"$items")" "each names its item, anchor and how-to"
+  local row=""
+  while IFS= read -r row; do
+    assert_contains "$table" "$row"
+  done < <(jq -r '.[] | "| \(.item) | \(.status) | \(.how) | `${CLAUDE_PLUGIN_ROOT}/references/ci.md#\(.anchor)` |"' <<<"$items")
+  assert_eq "$before" "$(contract_files "$d")"
+}

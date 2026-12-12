@@ -1757,3 +1757,18 @@ test_launch_names_and_removes_an_empty_agent_ref() {
   [ ! -e "$PROJECT/.git/refs/heads/agent/2" ] || fail "the empty ref agent/2 is still there"
   wait_for "$RUN_DIR/results/orchestrator-w1.1.exit.json" 60
 }
+
+# #834: the brief names every skill call the process check requires.
+test_the_worker_brief_names_every_skill_the_process_check_requires() {
+  setup_wave
+  start_and_launch
+  wait_for "$ORCH_EXIT" 60
+  local brief= s= required=
+  brief=$(cat "$RUN_DIR/prompts/1.1.md")
+  required=$(. "$PLUGIN_ROOT/scripts/lib/process-skills.sh" && printf '%s' "$PROCESS_SKILLS")
+  assert_eq "mattpocock-skills:tdd mattpocock-skills:code-review" "$required"
+  for s in $required; do
+    assert_contains "$brief" "Call each of these through the Skill tool"
+    assert_contains "$brief" "  - $s"
+  done
+}

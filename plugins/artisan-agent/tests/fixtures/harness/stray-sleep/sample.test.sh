@@ -9,5 +9,6 @@ test_leaves_a_stray() {
     sleep 0.3
   done
   pgrep -f "fake-claude-stray:$TEST_TMPDIR" >/dev/null || return 1
-  printf '%s\n' "$TEST_TMPDIR" >"$STRAY_RECORD"
+  # Unset when a test selection runs this file as a test of its own (#856).
+  printf '%s\n' "$TEST_TMPDIR" >"${STRAY_RECORD:-$TEST_TMPDIR/stray}"
 }

@@ -183,16 +183,35 @@ test_v_two_starts_at_once_launch_one_verifier() {
   setup_wave
   returned_ticket
   local i= pids=
+  # A losing start waits for the winner to prepare and launch the verifier,
+  # which can pass the default 10s on a loaded machine (#856).
+  export ARTISAN_VERIFIER_UP_SECONDS=300
   for i in 1 2 3 4; do
-    "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >"$TEST_TMPDIR/start.$i" 2>/dev/null &
+    "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >"$TEST_TMPDIR/start.$i" 2>"$TEST_TMPDIR/err.$i" &
     pids="$pids $!"
   done
-  for i in $pids; do wait "$i" || fail "a concurrent start failed"; done
+  for i in $pids; do wait "$i" || fail "a concurrent start failed: $(cat "$TEST_TMPDIR"/err.*)"; done
+  wait_for "$RUN_DIR/results/verify-1.1.exit.json" 120
   judge_verifier 1
   assert_eq "pass 2/2" "$JUDGE_OUT"
   assert_eq 1 "$(cat "$TEST_TMPDIR"/start.* | sort -u | wc -l | tr -d ' ')" "every call names the same verifier"
   assert_eq 1 "$(state_get '.tickets["1"].verifications | length')"
   [ ! -e "$RUN_DIR/workers/verify-1.2" ] || fail "a second verifier was launched"
+}
+
+# uutils mkdir can let two concurrent calls both create one folder (#856), so
+# the claim must not rest on mkdir refusing: here it never does.
+test_v_a_held_claim_holds_even_when_mkdir_lets_a_second_call_through() {
+  setup_wave
+  returned_ticket
+  mkdir -p "$TEST_TMPDIR/bin" "$RUN_DIR/verify/claims/1.1"
+  printf '#!/bin/sh\nexec %s -p "$@"\n' "$(command -v mkdir)" >"$TEST_TMPDIR/bin/mkdir"
+  chmod +x "$TEST_TMPDIR/bin/mkdir"
+  echo "$CHAT" >"$RUN_DIR/verify/claims/1.1/pid"   # a live start's claim
+  PATH="$TEST_TMPDIR/bin:$PATH" ARTISAN_VERIFIER_UP_SECONDS=1 \
+    assert_status 8 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1
+  assert_eq 0 "$(state_get '.tickets["1"].verifications // [] | length')" "a second start launched"
+  assert_eq "$CHAT" "$(cat "$RUN_DIR/verify/claims/1.1/pid")" "the claim is still its holder's"
 }
 
 test_v_a_start_that_fails_before_launching_does_not_wedge_the_attempt() {
@@ -531,7 +550,7 @@ write_checking_verifier() {
   cat >"$FAKE_CLAUDE_SCRIPT_VERIFIER" <<'EOF2'
 set -e
 key=$(basename "$ARTISAN_RESULT_FILE" .result.json)
-cmd=$(sed -n 's/^    \$ //p' "$ARTISAN_RUN_DIR/prompts/$key.md")
+cmd=$(sed -n 's/^    \$ //p' "$ARTISAN_RUN_DIR/prompts/$key.md" | grep -v 'selection.sh risk' || true)
 if [ -n "${VERIFIER_FOUND:-}" ]; then eval "$cmd"' -- "$VERIFIER_FOUND"' >/dev/null || true
 else eval "$cmd" >/dev/null || true; fi
 jq --arg cites "${VERIFIER_CITES:-}" '{verdict: "pass", acceptance: [.[] | {criterion: ., met: true,
@@ -1063,7 +1082,7 @@ test_v_a_spot_check_mismatch_is_filed_though_the_verifier_runs_the_checks_again(
   two_checks
   cat >"$FAKE_CLAUDE_SCRIPT_VERIFIER" <<'EOF2'
 key=$(basename "$ARTISAN_RESULT_FILE" .result.json)
-cmd=$(sed -n 's/^    \$ //p' "$ARTISAN_RUN_DIR/prompts/$key.md")
+cmd=$(sed -n 's/^    \$ //p' "$ARTISAN_RUN_DIR/prompts/$key.md" | grep -v 'selection.sh risk' || true)
 eval "$cmd" >/dev/null || true
 eval "$cmd" >/dev/null || true   # the second run finds no cover, and overwrites the results
 jq '{acceptance: [.[] | {criterion: ., met: true, evidence: {diff: "hello.txt"}}]}' \
@@ -1205,6 +1224,123 @@ test_v_a_high_risk_change_runs_the_full_suite_in_the_verifier() {
   [ ! -e "$TEST_TMPDIR/ran.txt" ] || fail "the selection ran for a high-risk change"
   assert_eq 'high|suite|sh check.sh|true' \
     "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .passed] | map(tostring) | join("|")')"
+}
+
+test_v_a_high_risk_change_runs_the_suite_once_for_the_tree_on_a_local_gate() { # #851
+  setup_wave
+  record_checks
+  printf '#!/bin/sh\necho call >>%s/suite-calls.txt\n[ ! -e BROKEN ] && echo "suite ok"\n' "$TEST_TMPDIR" >"$PROJECT/check.sh"
+  write_checking_verifier
+  risk_project '{"risk": "high", "reason": "rewrites the suite", "tests": []}'
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "--suite-in-checks"
+  judge_verifier 1
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  assert_eq 1 "$(wc -l <"$TEST_TMPDIR/suite-calls.txt" | tr -d ' ')" "the stub suite counts its calls across the risk step and the recorded checks"
+  assert_eq 'high|suite|sh check.sh|0|true' \
+    "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .exit_code, .passed] | map(tostring) | join("|")')" \
+    "the risk record names the suite and the outcome the checks gave it"
+}
+
+# A high-risk ticket on a local gate with two recorded checks, whose suite is
+# the two joined (#851): each counts its calls; $TEST_TMPDIR/red fails the
+# second.
+two_check_high_risk_ticket() { # [suite]
+  local suite="${1:-}"
+  setup_wave
+  record_checks
+  printf -- '- `echo lint >>%s/lint-calls.txt`: proven to fail on 2026-11-01, breaking: made it fail\n' \
+    "$TEST_TMPDIR" >>"$PROJECT/CODING_STANDARDS.md"
+  printf '#!/bin/sh\necho call >>%s/suite-calls.txt\n[ ! -e %s/red ] && echo "suite ok"\n' "$TEST_TMPDIR" "$TEST_TMPDIR" >"$PROJECT/check.sh"
+  write_checking_verifier
+  risk_project '{"risk": "high", "reason": "rewrites the suite", "tests": []}'
+  returned_ticket
+  # The run's suite is the recorded checks joined, as plan.sh takes it.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = $c' \
+    --arg c "${suite:-$("$SCRIPTS/checks.sh" suite --file "$PROJECT/CODING_STANDARDS.md")}" >/dev/null
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "--suite-in-checks"
+}
+
+test_v_a_high_risk_suite_of_two_green_checks_is_recorded_as_run_and_passed() { # #851
+  two_check_high_risk_ticket
+  judge_verifier 1
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  assert_eq '1 1' "$(wc -l <"$TEST_TMPDIR/suite-calls.txt" | tr -d ' ') $(wc -l <"$TEST_TMPDIR/lint-calls.txt" | tr -d ' ')" \
+    "each check ran once across the risk step and the recorded checks"
+  assert_eq "high|suite|( sh check.sh ) && ( echo lint >>$TEST_TMPDIR/lint-calls.txt )|0|true" \
+    "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .exit_code, .passed] | map(tostring) | join("|")')"
+}
+
+test_v_a_red_check_in_a_high_risk_suite_of_two_fails_it_by_name() { # #851
+  two_check_high_risk_ticket
+  touch "$TEST_TMPDIR/red"
+  judge_verifier 1
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_eq 'suite|1|false|sh check.sh' \
+    "$(state_get '.tickets["1"].evidence.risk | [.ran, .exit_code, .passed, .failed] | map(tostring) | join("|")')"
+  assert_contains "$(state_get '.tickets["1"].evidence.acceptance[0].evidence.why')" \
+    'full suite failed: `sh check.sh` exited 1'
+}
+
+test_v_a_high_risk_suite_that_is_one_of_several_checks_runs_once_and_takes_its_outcome() { # #851
+  two_check_high_risk_ticket 'sh check.sh'
+  judge_verifier 1
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  assert_eq 1 "$(wc -l <"$TEST_TMPDIR/suite-calls.txt" | tr -d ' ')"
+  assert_eq 'high|suite|sh check.sh|0|true' \
+    "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .exit_code, .passed] | map(tostring) | join("|")')"
+}
+
+# A high-risk ticket on a local gate whose recorded checks are `sh check.sh`
+# and a CI-only one this machine can't run (needs: ci), each counting its
+# calls (#851). The run's suite is SUITE, or the two joined.
+ci_only_high_risk_ticket() { # [suite]
+  setup_wave
+  record_checks
+  printf -- '- `echo e2e >>%s/e2e-calls.txt`: proven to fail on 2026-11-01, breaking: a wrong label (needs: ci)\n' \
+    "$TEST_TMPDIR" >>"$PROJECT/CODING_STANDARDS.md"
+  printf '#!/bin/sh\necho call >>%s/suite-calls.txt\necho "suite ok"\n' "$TEST_TMPDIR" >"$PROJECT/check.sh"
+  write_checking_verifier
+  risk_project '{"risk": "high", "reason": "rewrites the suite", "tests": []}'
+  returned_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = $c' \
+    --arg c "${1:-$("$SCRIPTS/checks.sh" suite --file "$PROJECT/CODING_STANDARDS.md")}" >/dev/null
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "--suite-in-checks"
+  judge_verifier 1
+  assert_eq 1 "$(wc -l <"$TEST_TMPDIR/suite-calls.txt" | tr -d ' ')" "the suite ran once across the risk step and the recorded checks"
+  [ ! -e "$TEST_TMPDIR/e2e-calls.txt" ] || fail "the CI-only check ran on this machine"
+}
+
+test_v_a_high_risk_suite_beside_a_ci_only_check_runs_once_on_a_local_gate() { # #851
+  ci_only_high_risk_ticket 'sh check.sh'
+  assert_eq 'high|suite|sh check.sh|0|true' \
+    "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .exit_code, .passed] | map(tostring) | join("|")')"
+}
+
+test_v_a_high_risk_suite_with_a_ci_only_part_runs_the_local_parts_once_and_leaves_the_rest_to_ci() { # #851
+  ci_only_high_risk_ticket
+  assert_eq "suite|0|true|[\"echo e2e >>$TEST_TMPDIR/e2e-calls.txt\"]" \
+    "$(state_get '.tickets["1"].evidence.risk | [.ran, .exit_code, .passed, (.left_to_ci | tojson)] | map(tostring) | join("|")')" \
+    "the record gives the local outcome and names what CI runs"
+}
+
+test_v_a_high_risk_suite_this_machine_cant_run_is_left_to_ci() { # #851
+  ci_only_high_risk_ticket "echo e2e >>$TEST_TMPDIR/e2e-calls.txt"
+  assert_eq "none|null|[\"echo e2e >>$TEST_TMPDIR/e2e-calls.txt\"]" \
+    "$(state_get '.tickets["1"].evidence.risk | [.ran, .command, (.left_to_ci | tojson)] | map(tostring) | join("|")')"
+}
+
+test_v_a_high_risk_suite_that_the_checks_never_ran_is_not_taken_as_passed() { # #851
+  setup_wave
+  record_checks
+  risk_project '{"risk": "high", "reason": "rewrites the suite", "tests": []}'
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  [ "$JUDGE_STATUS" != 0 ] || [ "$JUDGE_OUT" != "pass 2/2" ] || fail "judged a pass with no result for the suite: $JUDGE_OUT"
 }
 
 test_v_a_miss_rework_is_high_risk_by_its_risk_floor_and_runs_the_full_suite() {

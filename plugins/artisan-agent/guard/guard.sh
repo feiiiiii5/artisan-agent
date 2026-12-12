@@ -3,7 +3,8 @@
 # Bash 3.2-safe. Usage: guard.sh <command> [--list FILE] [--hook-command CMD]
 #   matcher        the UserPromptExpansion matcher regex
 #   hooks-json     the plugin's hooks/hooks.json: the replaced-skill hook plus the
-#                  main-checkout and run-lock hooks and the compaction hooks
+#                  main-checkout and run-lock hooks, the compaction hooks and
+#                  the worker's commit check
 #                  (committed; a test keeps it fresh)
 #   deny-rules     one Skill(...) deny rule per line
 #   deny-json      {"permissions":{"deny":[...]}} for project settings
@@ -81,12 +82,19 @@ json_hooks_body() { # the "hooks" object value
 json_plugin_hooks_body() {
   local protect='"${CLAUDE_PLUGIN_ROOT}/guard/protect.sh"'
   local compact='"${CLAUDE_PLUGIN_ROOT}/scripts/compact-hook.sh"'
-  protect=$(json_escape "$protect"); compact=$(json_escape "$compact")
+  local measured='"${CLAUDE_PLUGIN_ROOT}/guard/measured-criteria.sh"'
+  local process='"${CLAUDE_PLUGIN_ROOT}/scripts/process-check-hook.sh"'
+  protect=$(json_escape "$protect"); compact=$(json_escape "$compact"); measured=$(json_escape "$measured")
   printf '{"UserPromptExpansion":[{"matcher":"%s","hooks":[{"type":"command","command":"%s"}]},' \
     "$(matcher)" "$(json_escape "$hook_command")"
+  # to-tickets is upstream's and kept, so its measured-criteria rule (#815)
+  # arrives as context beside it.
+  printf '{"matcher":"^%s:to-tickets$","hooks":[{"type":"command","command":"%s"}]},' "$UPSTREAM" "$measured"
   printf '{"matcher":"^(artisan-agent:)?implement-plan$","hooks":[{"type":"command","command":"%s run-start"}]}],' "$protect"
   printf '"PreToolUse":[{"matcher":"Edit|Write|MultiEdit|NotebookEdit","hooks":[{"type":"command","command":"%s main-edit"}]},' "$protect"
   printf '{"matcher":"Skill","hooks":[{"type":"command","command":"%s run-start"}]}],' "$protect"
+  # A worker's commit without a tdd call is reported (#834).
+  printf '"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"%s"}]}],' "$(json_escape "$process")"
   # The context drain and resume (scripts/compact-hook.sh, #59): the
   # orchestrator's hand-off marker, the chat's steered summary and the run
   # digest put back after compaction or /resume.
@@ -104,6 +112,6 @@ case "$cmd" in
   flag-watch) names | while read -r n; do printf '%s:%s\n' "$UPSTREAM" "$n"; done ;;
   settings-json) printf '{"hooks":%s,"permissions":{"deny":%s}}\n' "$(json_hooks_body)" "$(deny_array)" ;;
   replacements) entries | while read -r name repl; do printf '%s\t%s\n' "$name" "$repl"; done ;;
-  -h|--help|help|"") sed -n '2,13p' "$0" ;;
+  -h|--help|help|"") sed -n '2,14p' "$0" ;;
   *) echo "guard.sh: unknown command $cmd" >&2; exit 2 ;;
 esac
