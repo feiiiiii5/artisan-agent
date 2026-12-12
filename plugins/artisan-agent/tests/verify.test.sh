@@ -1293,6 +1293,46 @@ test_v_a_high_risk_suite_that_is_one_of_several_checks_runs_once_and_takes_its_o
     "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .exit_code, .passed] | map(tostring) | join("|")')"
 }
 
+# A high-risk ticket on a local gate whose recorded checks are `sh check.sh`
+# and a CI-only one this machine can't run (needs: ci), each counting its
+# calls (#851). The run's suite is SUITE, or the two joined.
+ci_only_high_risk_ticket() { # [suite]
+  setup_wave
+  record_checks
+  printf -- '- `echo e2e >>%s/e2e-calls.txt`: proven to fail on 2026-11-01, breaking: a wrong label (needs: ci)\n' \
+    "$TEST_TMPDIR" >>"$PROJECT/CODING_STANDARDS.md"
+  printf '#!/bin/sh\necho call >>%s/suite-calls.txt\necho "suite ok"\n' "$TEST_TMPDIR" >"$PROJECT/check.sh"
+  write_checking_verifier
+  risk_project '{"risk": "high", "reason": "rewrites the suite", "tests": []}'
+  returned_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = $c' \
+    --arg c "${1:-$("$SCRIPTS/checks.sh" suite --file "$PROJECT/CODING_STANDARDS.md")}" >/dev/null
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "--suite-in-checks"
+  judge_verifier 1
+  assert_eq 1 "$(wc -l <"$TEST_TMPDIR/suite-calls.txt" | tr -d ' ')" "the suite ran once across the risk step and the recorded checks"
+  [ ! -e "$TEST_TMPDIR/e2e-calls.txt" ] || fail "the CI-only check ran on this machine"
+}
+
+test_v_a_high_risk_suite_beside_a_ci_only_check_runs_once_on_a_local_gate() { # #851
+  ci_only_high_risk_ticket 'sh check.sh'
+  assert_eq 'high|suite|sh check.sh|0|true' \
+    "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .exit_code, .passed] | map(tostring) | join("|")')"
+}
+
+test_v_a_high_risk_suite_with_a_ci_only_part_runs_the_local_parts_once_and_leaves_the_rest_to_ci() { # #851
+  ci_only_high_risk_ticket
+  assert_eq "suite|0|true|[\"echo e2e >>$TEST_TMPDIR/e2e-calls.txt\"]" \
+    "$(state_get '.tickets["1"].evidence.risk | [.ran, .exit_code, .passed, (.left_to_ci | tojson)] | map(tostring) | join("|")')" \
+    "the record gives the local outcome and names what CI runs"
+}
+
+test_v_a_high_risk_suite_this_machine_cant_run_is_left_to_ci() { # #851
+  ci_only_high_risk_ticket "echo e2e >>$TEST_TMPDIR/e2e-calls.txt"
+  assert_eq "none|null|[\"echo e2e >>$TEST_TMPDIR/e2e-calls.txt\"]" \
+    "$(state_get '.tickets["1"].evidence.risk | [.ran, .command, (.left_to_ci | tojson)] | map(tostring) | join("|")')"
+}
+
 test_v_a_high_risk_suite_that_the_checks_never_ran_is_not_taken_as_passed() { # #851
   setup_wave
   record_checks

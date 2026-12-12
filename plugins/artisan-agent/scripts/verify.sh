@@ -430,10 +430,11 @@ cmd_start() {
       local tighten=""
       tighten=$(get -r '[(.misses // [])[] | "#\(.ticket // "?") missed \(.test // "the full suite")"] | first // ""')
       # On a local gate the recorded checks below run the suite when it is one
-      # of them or all of them joined, and none is left to CI (#851): the risk
-      # step leaves a high risk's full suite to them, so it runs once.
+      # of them or all of them joined (#851): the risk step leaves a high
+      # risk's full suite to them, so it runs once. A part this machine can't
+      # run is the worker's CI run's, as for the checks.
       local incheck=""
-      if [ -n "$suite" ] && [ "$gate" != ci ] && [ "$cionly" = '[]' ] \
+      if [ -n "$suite" ] && [ "$gate" != ci ] \
         && { jq -e --arg s "$suite" 'any(.checks[]?; .command == $s)' <<<"$checks" >/dev/null \
           || [ "$("$SCRIPT_DIR/checks.sh" suite --file "$std" 2>/dev/null)" = "$suite" ]; }; then incheck=" --suite-in-checks"; fi
       printf '    $ %q risk --base %q --head %q --ticket %q --config %q%s%s%s%s%s --out %q\n' "$PLUGIN_DIR/scripts/selection.sh" \
@@ -942,17 +943,28 @@ cmd_judge() {
       || risk='{"risk": null, "reason": "not judged: the verifier did not run the change-risk step", "ran": "none"}'
     # ran: checks (#851): the suite ran once, in the recorded checks, each
     # under its own command: the one check the suite is, or all of them when
-    # it joins them. The record then names it as what ran: passed only when
-    # each has a result and passed, else failed names the first that does not.
+    # it joins them. The record then names it as what ran, with the local
+    # outcome: passed only when each part this machine runs has a result and
+    # passed, else failed names the first that does not. Parts this machine
+    # can't run are the worker's CI run's (left_to_ci); a suite that is all
+    # of them ran none here.
     risk=$(jq -c --argjson res "$cres" --argjson ck "$ck" '
       if .ran == "checks" then
-        . as $r | (if any($ck.commands[]; . == $r.command) then [$r.command] else $ck.commands end) as $cmds
-        | [$cmds[] as $c | {command: $c, result: ([$res.results[]? | select(.command == $c)] | first)}] as $parts
+        . as $r | ($ck.ci_only // []) as $ci | ($ck.commands + $ci) as $all
+        | (if any($all[]; . == $r.command) then [$r.command] else $all end) as $cmds
+        | [$cmds[] | select(. as $c | $ci | index($c) | not)] as $local
+        | [$cmds[] | select(. as $c | $ci | index($c))] as $toci
+        | [$local[] as $c | {command: $c, result: ([$res.results[]? | select(.command == $c and .ci != true)] | first)}] as $parts
         | ([$parts[] | select(.result.passed != true)] | first) as $bad
-        | . + {ran: "suite"}
-          + if $parts == [] then {exit_code: null, passed: false, failed: .command}
-            elif $bad == null then {exit_code: 0, passed: true}
-            else {exit_code: $bad.result.exit_code, passed: false, failed: $bad.command} end
+        | (if $toci == [] then {} else {left_to_ci: $toci} end) as $lc
+        | if $cmds != [] and $local == [] then
+            del(.command) + {ran: "none", why: "the full suite runs only on CI: the worker'"'"'s CI run stands for it"} + $lc
+          else
+            . + {ran: "suite"} + $lc
+            + if $parts == [] then {exit_code: null, passed: false, failed: .command}
+              elif $bad == null then {exit_code: 0, passed: true}
+              else {exit_code: $bad.result.exit_code, passed: false, failed: $bad.command} end
+          end
       else . end' <<<"$risk") || die "could not read the suite's outcome into the change risk of #$t"
     acc=$(printf '%s' "$acc" | jq -c --argjson r "$risk" '
       if $r.ran == "none" or $r.passed != false then . else
