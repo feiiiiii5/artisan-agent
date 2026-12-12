@@ -1,6 +1,7 @@
 """A GitHub Actions workflow's jobs against the runner rules (#558).
 
-Run, never imported: python3 -I ga-runner-flags.py <workflow>... Standard
+Run, never imported:
+python3 -I ga-runner-flags.py [--rules=<standards file>] <workflow>... Standard
 library only, so it reads by indentation what it needs: the triggers under
 on:, and per job its runs-on, if:, environment: and whether it deploys. Prints
 JSON [{file, job, rule, why, environment?}], one per broken rule:
@@ -11,6 +12,15 @@ JSON [{file, job, rule, why, environment?}], one per broken rule:
   deploy-on-self-hosted       a deploy job on a self-hosted runner
   deploy-without-environment  a deploy job with no environment:, so no
                               protection rule can hold it
+
+A self-hosted job is one whose runs-on has self-hosted, or can land on a pool
+the standards file's ## Runner rules names (#819), on lines of the form
+
+  - Pool label: `build-pool`          (one or more labels)
+  - Runner picker: `owner/repo/.github/workflows/runner-picker.yml`
+
+A runner picker's outputs reach a pool, except the one named fallback, also
+when a later job passes them on as its own output.
 
 A deploy job's environment is returned as {environment} on a
 deploy-environment line for the caller to check for protection rules.
@@ -23,6 +33,50 @@ import sys
 KEY = re.compile(r"^( *)([A-Za-z0-9_.-]+)\s*:(?:\s+(.*))?$")
 DEPLOY = re.compile(r"\bdeploy|\bpublish\b|\brelease\b", re.I)
 OWN_REPO = re.compile(r"head\.repo\.(full_name|fork)|github\.repository\b")
+RULE = re.compile(r"^\s*[-*]\s+(pool labels?|runner pickers?)\s*:(.*)$", re.I)
+
+
+def runner_rules(path):
+    """The pool labels and picker workflows ## Runner rules names."""
+    pools, pickers, inside = set(), set(), False
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f.read().splitlines():
+            if line.startswith("## "):
+                inside = line[3:].strip().lower() == "runner rules"
+                continue
+            m = RULE.match(line.replace("**", "")) if inside else None
+            if not m:
+                continue
+            values = re.findall(r"`([^`]+)`", m.group(2)) or m.group(2).split(",")
+            # a value is its first word: what follows is prose about it
+            values = [v.split()[0].rstrip(".;:") for v in values if v.strip()]
+            if m.group(1).lower().startswith("pool"):
+                pools.update(v.lower() for v in values)
+            else:
+                pickers.update(v.split("@")[0].lower() for v in values)
+    return pools, pickers
+
+
+def reads_picker(text, sources):
+    """Whether text reads an output, other than fallback, of one of the jobs."""
+    read = r"\bneeds\.([A-Za-z0-9_-]+)\.outputs(?:\.|\[')([A-Za-z0-9_-]+)"
+    return any(src in sources and out != "fallback" for src, out in re.findall(read, text))
+
+
+def picker_jobs(jobs, pickers):
+    """The jobs that call a runner picker, or pass its pick on as an output."""
+    found = set()
+    for job, body in jobs.items():
+        uses = re.search(r"^\s*uses\s*:\s*['\"]?([^\s'\"#@]+)", "\n".join(body), re.M)
+        if uses and any(("/" + uses.group(1).lower()).endswith("/" + p) for p in pickers):
+            found.add(job)
+    while True:
+        more = {job for job, body in jobs.items() if job not in found
+                and re.search(r"^\s+outputs\s*:", "\n".join(body), re.M)
+                and reads_picker("\n".join(body), found)}
+        if not more:
+            return found
+        found |= more
 
 
 def indent(line):
@@ -47,18 +101,25 @@ def blocks(lines, start, base):
     return out
 
 
-def flags(path, name):
+def flags(path, name, pools, pickers):
     with open(path, encoding="utf-8", errors="replace") as f:
         lines = f.read().splitlines()
     top = blocks(["x:"] + lines, 1, -1)
     on = " ".join(top.get("on", []) + top.get('"on"', []))
     fork_prs = re.search(r"\bpull_request(_target)?\b", on) is not None
     out = []
-    for job, body in blocks(top.get("jobs", ["jobs:"]), 1, 0).items():
+    jobs = blocks(top.get("jobs", ["jobs:"]), 1, 0)
+    picked = picker_jobs(jobs, pickers)
+    for job, body in jobs.items():
         text = "\n".join(body)
-        m = re.search(r"^\s*runs-on\s*:(.*(?:\n\s+-.*)*)", text, re.M)
-        runs_on = m.group(1) if m else ""
-        self_hosted = "self-hosted" in runs_on
+        # everything under runs-on:, whether scalar, list, mapping or folded
+        own = blocks(body, 1, indent(body[0]))
+        runs_on = "\n".join(own.get("runs-on", [])).partition(":")[2]
+        if "matrix." in runs_on:
+            runs_on += "\n" + "\n".join(own.get("strategy", []))
+        runs_on = re.sub(r"(^|\s)#.*", "", runs_on)
+        labels = {l.lower() for l in re.findall(r"[A-Za-z0-9_.-]+", runs_on)}
+        self_hosted = bool(labels & (pools | {"self-hosted"})) or reads_picker(runs_on, picked)
         # only the job's own if: (at its keys' indent), never a step's
         keys = min((indent(l) for l in body[1:] if l.strip()), default=0)
         guard = re.search(r"^ {%d}if\s*:(.*)$" % keys, text, re.M)
@@ -86,10 +147,12 @@ def flags(path, name):
 
 
 def main(argv):
-    out = []
-    for arg in argv[1:]:
+    out, args, rules = [], argv[1:], (set(), set())
+    if args and args[0].startswith("--rules="):
+        rules = runner_rules(args.pop(0)[len("--rules="):])
+    for arg in args:
         path, _, name = arg.partition("=")
-        out.extend(flags(path, name or path))
+        out.extend(flags(path, name or path, *rules))
     print(json.dumps(out))
     return 0
 
