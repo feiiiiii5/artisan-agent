@@ -6,7 +6,7 @@
 GUARD_LIST="$TESTS_DIR/guard.txt"
 
 # listed kind: the test names (no .test.sh) the list gives that kind.
-listed() { awk -v k="$1" '$1 == k { print $2 }' "$GUARD_LIST"; }
+listed() { awk -v k="$1" '$1 == k { print $2 }' "$GUARD_LIST"; } # portable: a single-line name
 
 # scanning_tests: every test file that checks the tree against a rule: one that
 # walks it (a find or recursive grep from $PLUGIN_ROOT, a scan or shell_files

@@ -167,11 +167,19 @@ test_a_runner_that_writes_its_exit_record_between_the_two_checks_is_classified_f
 test_a_runner_pid_that_cannot_be_read_is_an_error_not_a_vanished_session() {
   setup_run
   mkdir -p "$RUN/workers/46.1"
-  : >"$RUN/workers/46.1/runner.pid"
+  echo "not a pid" >"$RUN/workers/46.1/runner.pid"
   local out= status=0
   out=$(classify 2>/dev/null) || status=$?
   assert_eq 3 "$status"
   assert_eq "" "$out"
+}
+
+# A host restart truncates the folder's files (#824).
+test_an_empty_runner_pid_is_a_vanished_session() {
+  setup_run
+  mkdir -p "$RUN/workers/46.1"
+  : >"$RUN/workers/46.1/runner.pid"
+  assert_eq "failed vanished" "$(classify)"
 }
 
 test_reads_the_attempt_it_is_given() {

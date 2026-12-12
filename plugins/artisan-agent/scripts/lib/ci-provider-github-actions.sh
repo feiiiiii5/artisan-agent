@@ -124,7 +124,7 @@ op_log() {
     [ -n "$jid" ] || continue
     path="repos/$CI_REPO/actions/jobs/$jid/logs"
     raw=$(gh api --allow-escape-sequences "$path" 2>/dev/null) || raw=$(gh api "$path" 2>/dev/null) || continue
-    printf '%s\n' "$raw" | tr -d '\r' | LC_ALL=C sed $'1s/^\xef\xbb\xbf//' | ga_plain | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
+    printf '%s\n' "$raw" | tr -d '\r' | LC_ALL=C sed $'1s/^\xef\xbb\xbf//' | ga_plain | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }' # portable: a job name is one line
   done <<<"$jobs"
 }
 
@@ -137,7 +137,7 @@ op_test_report() {
   while IFS=$'\t' read -r jid name; do
     [ -n "$jid" ] || continue
     ann=$(gh api "repos/$CI_REPO/check-runs/$jid/annotations" --paginate --jq '.[].message // empty' 2>/dev/null) || continue
-    printf '%s\n' "$ann" | tr -d '\r' | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
+    printf '%s\n' "$ann" | tr -d '\r' | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }' # portable: a job name is one line
   done <<<"$jobs"
 }
 

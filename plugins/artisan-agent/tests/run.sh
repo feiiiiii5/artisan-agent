@@ -175,10 +175,10 @@ run_one() {
   done
   rm -rf "$tmp" "$tmp.usage.json" "$tmp.claude" "$markdir"   # lib.sh's usage reading and config folder sit beside the test's folder
   printf '%s\n' "$output" >"$resdir/$idx.out"
-  awk -v a="$started" -v b="$(now)" 'BEGIN { printf "%.2f\n", b - a }' >"$resdir/$idx.secs"
+  awk -v a="$started" -v b="$(now)" 'BEGIN { printf "%.2f\n", b - a }' >"$resdir/$idx.secs" # portable: single-line values
   if [ -n "${TESTS_FAKE_SECS:-}" ]; then
     fake=$(awk -v k="$(basename "$file" .test.sh): $name" \
-      'index($0, k " ") == 1 { print substr($0, length(k) + 2); exit }' "$TESTS_FAKE_SECS")
+      'index($0, k " ") == 1 { print substr($0, length(k) + 2); exit }' "$TESTS_FAKE_SECS") # portable: single-line values
     [ -z "$fake" ] || echo "$fake" >"$resdir/$idx.secs"
   fi
   [ "$status" -eq 0 ] || status=1
@@ -296,7 +296,7 @@ read_quarantine() {
 # quarantined label: the issue that quarantines this test, or nothing.
 quarantined() {
   [ -s "$resdir/quarantine" ] || return 0
-  awk -F '\t' -v l="$1" '$1 == l { print $2; exit }' "$resdir/quarantine"
+  awk -F '\t' -v l="$1" '$1 == l { print $2; exit }' "$resdir/quarantine" # portable: single-line values
 }
 
 resdir=$(mktemp -d "${TMPDIR:-/tmp}/artisan-results.XXXXXX")

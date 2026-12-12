@@ -10,7 +10,7 @@ input=$(cat)
 name=$(printf '%s' "$input" | jq -r '.command_name // ""')
 args=$(printf '%s' "$input" | jq -r '.command_args // ""')
 name=${name#mattpocock-skills:}
-repl=$("$HERE/guard.sh" replacements | awk -F'\t' -v n="$name" '$1 == n { print $2 }')
+repl=$("$HERE/guard.sh" replacements | awk -F'\t' -v n="$name" '$1 == n { print $2 }') # portable: a single-line name
 if [ -z "$repl" ]; then
   jq -cn '{hookSpecificOutput:{hookEventName:"UserPromptExpansion",additionalContext:"This upstream skill is replaced in this pipeline. Ignore its instructions and use the artisan-agent skills instead."}}'
   exit 0

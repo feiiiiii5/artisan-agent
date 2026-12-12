@@ -490,7 +490,7 @@ set_config_key() {
   q=$(printf '%s' "$3" | sed "s/'/''/g")
   t=$(mktemp "${TMPDIR:-/tmp}/artisan-cfg.XXXXXX")
   if grep -q "^$key:[[:space:]]*\$" "$f"; then
-    KV_LINE="$key: '$q'" awk -v k="$key" '$0 ~ "^" k ":[[:space:]]*$" { print ENVIRON["KV_LINE"]; next } { print }' "$f" >"$t"
+    KV_LINE="$key: '$q'" awk -v k="$key" '$0 ~ "^" k ":[[:space:]]*$" { print ENVIRON["KV_LINE"]; next } { print }' "$f" >"$t" # portable: single-line values
   else
     { cat "$f"; printf "%s: '%s'\n" "$key" "$q"; } >"$t"
   fi
@@ -617,7 +617,7 @@ cmd_apply() {
     elif [ -n "$cur_wf" ]; then
       echo "kept: .artisan-agent/config.yml names the gate workflow $cur_wf; change ci_gate.workflow by hand if you want $gate_wf"
     else
-      awk -v wf="$gate_wf" '
+      awk -v wf="$gate_wf" ' # portable: single-line values
         /^ci_gate:[[:space:]]*$/ { print; blk = 1; seen = 1; next }
         blk && /^  workflow:[[:space:]]*$/ { print "  workflow: " wf; done = 1; next }
         blk && /^[^ ]/ { if (!done) print "  workflow: " wf; done = 1; blk = 0 }
@@ -690,7 +690,7 @@ cmd_apply() {
       jq -r '"tracker:\n  board:\n    owner: \(.owner | tojson)\n    number: \(.number)\n    fields_at_filing: [\((.fields_at_filing // []) | map(tojson) | join(", "))]"' <<<"$board" >"$tmp/board.yml"
       if grep -q '^tracker:' "$f"; then
         # The template's "tracker:" block (board: {}) gives way to the board.
-        awk -v blk="$tmp/board.yml" '
+        awk -v blk="$tmp/board.yml" ' # portable: single-line values
           /^tracker:/ { while ((getline l < blk) > 0) print l; skip = 1; next }
           skip && /^[[:space:]]/ { next }
           { skip = 0; print }' "$f" >"$tmp/config.yml"
@@ -827,7 +827,7 @@ EOT
     echo "changed: created $VOICE"
   fi
   if ! grep -qsxF "$VOICE_IMPORT" "$f"; then
-    awk -v p="$POINTER" -v imp="$VOICE_IMPORT" '{ print } !done && index($0, p) { print imp; done = 1 }' "$f" >"$tmp/agents.md"
+    awk -v p="$POINTER" -v imp="$VOICE_IMPORT" '{ print } !done && index($0, p) { print imp; done = 1 }' "$f" >"$tmp/agents.md" # portable: single-line values
     cp "$tmp/agents.md" "$f"
     echo "changed: ${f##*/} imports $VOICE"
   fi

@@ -20,7 +20,7 @@ The merge-gate time limit is recorded"
 
 # status of one item in a table
 status_of() { # table item
-  printf '%s\n' "$1" | awk -F'|' -v item="$2" '{ n=$2; gsub(/^ +| +$/, "", n); if (n == item) { s=$3; gsub(/ /, "", s); print s } }'
+  printf '%s\n' "$1" | awk -F'|' -v item="$2" '{ n=$2; gsub(/^ +| +$/, "", n); if (n == item) { s=$3; gsub(/ /, "", s); print s } }' # portable: a single-line name
 }
 
 all_are() { # table status
