@@ -11,6 +11,10 @@ Run a defined set of work to done: a plan, several plans, individual tickets, a 
 
 Wherever this skill puts something in front of the Artisan (the plan, a wave digest, a question, the run summary), follow `${CLAUDE_PLUGIN_ROOT}/ARTISAN.md`. Findings tickets, issue comments and wave reports follow the voice standards (`VOICE_STANDARDS.md`; ARTISAN.md rule 7). Wherever it lists tickets, use a markdown table, never a numbered list: one row per ticket, with its number and a short plain description together (such as "#12 (retry failed uploads)"), its wave or blockers, its model, and its expected output or status.
 
+## First: is the plugin current?
+
+Before anything else, run `${CLAUDE_PLUGIN_ROOT}/scripts/version-notice.sh`. If it prints something, say it as printed, first in your first message, then carry on. If it prints nothing, say nothing about versions. Skip it when `/artisan-agent:craft` handed over to you and has just run it.
+
 ## Two tiers
 
 You are the **Run chat**. You stay light: you hold the plan, show progress, take the Artisan's decisions and start each wave. You never dispatch a worker, merge or close a ticket yourself.
