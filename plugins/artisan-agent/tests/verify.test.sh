@@ -1223,6 +1223,16 @@ test_v_a_high_risk_change_runs_the_suite_once_for_the_tree_on_a_local_gate() { #
     "the risk record names the suite and the outcome the checks gave it"
 }
 
+test_v_a_high_risk_suite_that_the_checks_never_ran_is_not_taken_as_passed() { # #851
+  setup_wave
+  record_checks
+  risk_project '{"risk": "high", "reason": "rewrites the suite", "tests": []}'
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  [ "$JUDGE_STATUS" != 0 ] || [ "$JUDGE_OUT" != "pass 2/2" ] || fail "judged a pass with no result for the suite: $JUDGE_OUT"
+}
+
 test_v_a_miss_rework_is_high_risk_by_its_risk_floor_and_runs_the_full_suite() {
   setup_wave
   risk_project '{"risk": "low", "reason": "one line", "tests": []}'
