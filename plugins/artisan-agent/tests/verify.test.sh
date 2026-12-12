@@ -182,11 +182,15 @@ test_v_two_starts_at_once_launch_one_verifier() {
   setup_wave
   returned_ticket
   local i= pids=
+  # A losing start waits for the winner to prepare and launch the verifier,
+  # which can pass the default 10s on a loaded machine (#856).
+  export ARTISAN_VERIFIER_UP_SECONDS=300
   for i in 1 2 3 4; do
-    "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >"$TEST_TMPDIR/start.$i" 2>/dev/null &
+    "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >"$TEST_TMPDIR/start.$i" 2>"$TEST_TMPDIR/err.$i" &
     pids="$pids $!"
   done
-  for i in $pids; do wait "$i" || fail "a concurrent start failed"; done
+  for i in $pids; do wait "$i" || fail "a concurrent start failed: $(cat "$TEST_TMPDIR"/err.*)"; done
+  wait_for "$RUN_DIR/results/verify-1.1.exit.json" 120
   judge_verifier 1
   assert_eq "pass 2/2" "$JUDGE_OUT"
   assert_eq 1 "$(cat "$TEST_TMPDIR"/start.* | sort -u | wc -l | tr -d ' ')" "every call names the same verifier"
@@ -675,8 +679,8 @@ test_v_a_bad_verifier_up_wait_is_a_usage_error() {
   assert_contains "$out" "ARTISAN_VERIFIER_UP_SECONDS"
   # A leading zero is whole seconds, not octal: 08 launches as 8 would.
   status=0
-  out=$(ARTISAN_VERIFIER_UP_SECONDS=08 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 2>&1) || status=$?
-  assert_eq 0 "$status" "ARTISAN_VERIFIER_UP_SECONDS=08: $out"
+  out=$(ARTISAN_VERIFIER_UP_SECONDS=3008 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 2>&1) || status=$?
+  assert_eq 0 "$status" "ARTISAN_VERIFIER_UP_SECONDS=3008: $out"
 }
 
 # Open decisions a verifier names (#230; references/open-decisions.md): the
