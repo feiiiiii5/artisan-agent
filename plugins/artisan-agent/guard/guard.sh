@@ -81,9 +81,13 @@ json_hooks_body() { # the "hooks" object value
 json_plugin_hooks_body() {
   local protect='"${CLAUDE_PLUGIN_ROOT}/guard/protect.sh"'
   local compact='"${CLAUDE_PLUGIN_ROOT}/scripts/compact-hook.sh"'
-  protect=$(json_escape "$protect"); compact=$(json_escape "$compact")
+  local measured='"${CLAUDE_PLUGIN_ROOT}/guard/measured-criteria.sh"'
+  protect=$(json_escape "$protect"); compact=$(json_escape "$compact"); measured=$(json_escape "$measured")
   printf '{"UserPromptExpansion":[{"matcher":"%s","hooks":[{"type":"command","command":"%s"}]},' \
     "$(matcher)" "$(json_escape "$hook_command")"
+  # to-tickets is upstream's and kept, so its measured-criteria rule (#815)
+  # arrives as context beside it.
+  printf '{"matcher":"^%s:to-tickets$","hooks":[{"type":"command","command":"%s"}]},' "$UPSTREAM" "$measured"
   printf '{"matcher":"^(artisan-agent:)?implement-plan$","hooks":[{"type":"command","command":"%s run-start"}]}],' "$protect"
   printf '"PreToolUse":[{"matcher":"Edit|Write|MultiEdit|NotebookEdit","hooks":[{"type":"command","command":"%s main-edit"}]},' "$protect"
   printf '{"matcher":"Skill","hooks":[{"type":"command","command":"%s run-start"}]}],' "$protect"

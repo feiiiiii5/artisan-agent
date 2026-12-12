@@ -430,7 +430,23 @@ def human_check_flags(tickets, overrides, words=None):
 
 
 # An override's "kind" says which flag it answers, and where it is recorded.
-OVERRIDE_KEYS = {"human-check": "human_check_overrides", "merge-gate": "merge_gate_overrides"}
+OVERRIDE_KEYS = {"human-check": "human_check_overrides", "merge-gate": "merge_gate_overrides",
+                 "proof": "proof_overrides"}
+
+
+def proof_flags(tickets, overrides):
+    """Each agent criterion with a time limit, a repeat count or a load
+    condition that names no proof command (#815) and is not overridden:
+    [{"ticket", "criterion", "measures"}]."""
+    out = []
+    for n in sorted(tickets, key=key):
+        if human_check_for(tickets, n):
+            continue
+        for c in tickets[n].get("acceptance") or []:
+            what = criteria.measured_criterion(c)
+            if what and not criteria.proof_command(c) and not overridden(overrides, n, c):
+                out.append({"ticket": n, "criterion": c, "measures": what})
+    return out
 
 
 # ---- Merge-gate flags (#213, references/human-checks.md) --------------------
@@ -502,7 +518,7 @@ def undeclared_dependency_flags(tickets):
 def add_overrides(plans, tickets, new):
     """Record the Artisan's overrides on the plan: each must name a criterion of
     the ticket and carry a reason. A repeat replaces the reason. An override's
-    "kind" ("human-check", the default, or "merge-gate") picks the list."""
+    "kind" ("human-check", the default, "merge-gate" or "proof") picks the list."""
     for o in new:
         n, c, why = str(o.get("ticket", "")).lstrip("#"), o.get("criterion", ""), str(o.get("why") or "").strip()
         kind = o.get("kind") or "human-check"
@@ -669,6 +685,7 @@ def warnings(plans, graph):
     out += step_warnings(tickets, graph)
     out += human_check_warnings(plans, tickets)
     out += merge_gate_warnings(plans, tickets)
+    out += proof_warnings(plans, tickets)
     return out
 
 
@@ -680,6 +697,15 @@ def merge_gate_warnings(plans, tickets):
              "(`--override-merge-gate %s \"<criterion>\" --why ...`). "
              "The plan can't be approved while this stands." % (f["criterion"], f["needs"], f["ticket"]))
             for f in merge_gate_flags(tickets, plans.get("merge_gate_overrides"))]
+
+
+def proof_warnings(plans, tickets):
+    return [(describe(tickets, f["ticket"]),
+             "criterion \"%s\" sets %s and names no command that proves it: name one in backticks, such as "
+             "`time <command>` or a loop, or relax the criterion, then graph again; or override it with a reason "
+             "(`--override-proof %s \"<criterion>\" --why ...`). "
+             "The plan can't be approved while this stands." % (f["criterion"], f["measures"], f["ticket"]))
+            for f in proof_flags(tickets, plans.get("proof_overrides"))]
 
 
 def human_check_warnings(plans, tickets):
@@ -833,9 +859,10 @@ def check(plans, graph):
     rulings = ruling_warnings(graph_tickets(graph), graph)
     person = human_check_warnings(plans, graph_tickets(graph))
     gate = merge_gate_warnings(plans, graph_tickets(graph))
-    if missing or person or gate or steps or rulings:
+    proof = proof_warnings(plans, graph_tickets(graph))
+    if missing or person or gate or steps or rulings or proof:
         print("\n".join(["## Needs your attention", "", "| About | Problem |", "|---|---|"]
-                        + ["| %s | %s |" % (cell(a), cell(b)) for a, b in missing + steps + rulings + person + gate]))
+                        + ["| %s | %s |" % (cell(a), cell(b)) for a, b in missing + steps + rulings + person + gate + proof]))
         why = []
         if missing:
             why.append("%d ticket(s) with no readable acceptance criteria; add a checklist to each "
@@ -852,6 +879,9 @@ def check(plans, graph):
         if gate:
             why.append("%d agent criteria read as needing CI, a PR or the full suite, which the merge "
                        "gate already checks; drop or reword each, or override it with --why" % len(gate))
+        if proof:
+            why.append("%d measured criteria name no proof command; name one or relax each and graph "
+                       "again, or override it with --why" % len(proof))
         raise Refusal("not ready to approve: " + "; ".join(why))
 
 

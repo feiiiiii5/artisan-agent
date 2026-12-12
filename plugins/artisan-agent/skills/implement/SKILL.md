@@ -56,6 +56,8 @@ When the work needs a test at a public boundary the ticket does not name (a new 
 
 Run the test files that cover your change as you go, and once more when the ticket is built; the full suite comes once, in step 5. Commit.
 
+**A measured criterion is proven by its command** (#815). A criterion with a time limit, a repeat count or a load condition names a proof command in backticks. Run that command on your final commit, the way the criterion says (the repeats, the load), and record it in that criterion's `evidence.checks` as `{"command", "result"}`: the command as the criterion writes it, and the lines of its output that show the measurement. The verifier's evidence shows that output, and without it the criterion is unmet. When you can't run it, or the criterion names none, mark the criterion `"met": false` with `evidence.why`, and name it in `unsure` before you report `complete`.
+
 **A journey-step ticket also proves each changed step with a built screenshot** (#333). When your brief names the journey steps the ticket changes, capture each from your build once it is built, with the command your brief gives (`${CLAUDE_PLUGIN_ROOT}/scripts/built-screenshot.sh capture --run-dir <run folder> --ticket <t> --attempt <n> --step "<step>"`). It runs the product's capture command and stores the screenshot in the run folder, never in a commit. Put each entry it prints in the record's `built_screenshots`. The judge counts a stored screenshot as the evidence for the ticket's built-screenshot criterion; whether it matches the design is the Human check's call, not yours. A capture that fails is a setup failure when the capture command can't run here: say so in `notes`.
 
 ## 3. Record the decisions you made alone
