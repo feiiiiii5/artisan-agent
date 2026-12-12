@@ -218,14 +218,13 @@ heal_empty_agent_refs() {
   while IFS= read -r file; do
     ref=${file#"$common"/}
     rm -f "$file" || die "$ref is an empty file, which breaks git fetch; remove it: rm '$file'"
-    # packed-refs may still hold the branch; then removing the file is enough.
-    if ! git -C "$MAIN" rev-parse -q --verify "$ref" >/dev/null 2>&1; then
-      last=$(awk 'NF > 1 { c = $2 } END { print c }' "$common/logs/$ref" 2>/dev/null) || last=""
-      if [ -n "$last" ] && git -C "$MAIN" rev-parse -q --verify "$last^{commit}" >/dev/null 2>&1 \
-        && git -C "$MAIN" update-ref "$ref" "$last" 2>/dev/null; then
-        echo "wave.sh: removed the empty ref $ref and restored it to $last, from its reflog" >&2
-        continue
-      fi
+    # packed-refs may still hold the branch, at an older commit than the reflog.
+    last=$(awk 'NF > 1 { c = $2 } END { print c }' "$common/logs/$ref" 2>/dev/null) || last=""
+    if [ -n "$last" ] && [ "$last" != "$(git -C "$MAIN" rev-parse -q --verify "$ref" 2>/dev/null)" ] \
+      && git -C "$MAIN" rev-parse -q --verify "$last^{commit}" >/dev/null 2>&1 \
+      && git -C "$MAIN" update-ref "$ref" "$last" 2>/dev/null; then
+      echo "wave.sh: removed the empty ref $ref and restored it to $last, from its reflog" >&2
+      continue
     fi
     echo "wave.sh: removed the empty ref $ref" >&2
   done < <(find "$common/refs/heads/agent" -type f -size 0 ! -name '*.lock')

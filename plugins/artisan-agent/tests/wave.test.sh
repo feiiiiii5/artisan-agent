@@ -1711,6 +1711,25 @@ test_a_truncated_attempt_folder_is_requeued_and_the_ticket_dispatches() {
   assert_eq 2 "$(state_get '.tickets["1"].attempts')"
 }
 
+# The lost attempt's uncommitted work does not block the next one (#824).
+test_a_lost_attempts_uncommitted_work_is_committed_for_the_next() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  export WORKER_SLEEP=30
+  local pid= wt=
+  pid=$("$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1)
+  wt=$(state_get '.tickets["1"].worktree')
+  kill_test_processes
+  echo half >"$wt/half.txt"
+  : >"$RUN_DIR/workers/1.1/runner.pid"
+  : >"$RUN_DIR/workers/1.1/session.pgid"
+  rm -f "$RUN_DIR/results/1.1.exit.json"
+  "$SCRIPTS/sweep.sh" "$RUN_DIR" >/dev/null
+  export WORKER_SLEEP=0
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null || fail "the ticket did not dispatch"
+  assert_eq half "$(git -C "$PROJECT" show agent/1:half.txt)"
+}
+
 # The same folder where the launch was never recorded: the ticket is queued.
 test_a_truncated_folder_of_an_unrecorded_launch_is_requeued() {
   setup_wave

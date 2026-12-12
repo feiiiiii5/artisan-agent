@@ -1337,6 +1337,9 @@ cmd_dispatch() {
   [ "$human_check" = false ] \
     || die "#$t is a Human check: the Artisan answers it at a gate (gate.sh check); it is never dispatched to a worker"
   [ "$status" = queued ] || die "#$t is $status, not queued"
+  # An earlier refusal is stale: only this dispatch's outcome stands (#824).
+  [ "$(get --arg t "$t" '.tickets[$t].dispatch_refused != null')" = false ] \
+    || apply 'del(.tickets[$t].dispatch_refused)' --arg t "$t"
   [ "$hands_on" = true ] \
     || die "#$t is a hands-on ticket, held for the Artisan (human.sh); it is never dispatched to a worker"
   if [ "$urgent" = true ]; then
@@ -1392,16 +1395,19 @@ cmd_dispatch() {
   # uncommitted work is committed as WIP so a fresh worker can take the branch,
   # whoever asked for the retry. It is the ticket's one automatic retry when
   # none ran yet (recorded below, once the worktree is made).
-  local not_completed=false auto_retry=false
+  local not_completed=false auto_retry=false lost=false
   if [ "$n" -gt 1 ]; then
     not_completed=$(get --arg t "$t" --argjson p "$((n - 1))" '[.tickets[$t].failures[] | select(.attempt == $p and .kind == "not-completed")] | length > 0')
     [ "$not_completed" = false ] || auto_retry=$(get --arg t "$t" '(.tickets[$t].auto_retry // null) == null')
   fi
+  # A requeued attempt's session was lost (#824): its uncommitted work is
+  # committed as WIP too.
+  [ "$n" -le 1 ] || lost=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.tickets[$t].requeues // [] | .[]; .attempt == $p)')
   if [ -n "$prev" ] && [ -d "$prev" ]; then
     # A retry continues the same branch in a fresh worktree; the old one must be clean.
-    if [ "$not_completed" = true ] && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
+    if { [ "$not_completed" = true ] || [ "$lost" = true ]; } && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
       if git -C "$prev" add -A >/dev/null 2>&1 \
-        && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t ended without a completion line (automatic)" >/dev/null 2>&1; then
+        && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t $([ "$lost" = true ] && echo "was lost and requeued, not ")ended without a completion line (automatic)" >/dev/null 2>&1; then
         apply 'event({event: "wip-commit", ticket: $t, attempt: ($n - 1), automatic: true,
                       commit: $c}; $now)' --arg t "$t" --argjson n "$n" --arg c "$(git -C "$prev" rev-parse HEAD)"
       else
@@ -1580,7 +1586,7 @@ EOF
   # starts. A stop between the launch and its record (the orchestrator
   # stopped at its deadline) then leaves a ticket the sweep takes the
   # launched attempt into, so the orchestrator's exit still names it (#190).
-  apply 'current_wave as $w | .tickets[$t] |= (.worktree = $wt | .base = $base | .wave = $w | del(.dispatch_refused))' \
+  apply 'current_wave as $w | .tickets[$t] |= (.worktree = $wt | .base = $base | .wave = $w)' \
     --arg t "$t" --arg wt "$wt" --arg base "$base"
 
   read_extra_args
@@ -1613,7 +1619,7 @@ note_refusal() { # status
   apply 'if .tickets[$t].status != "queued" then . else
       current_wave as $w | .tickets[$t].dispatch_refused = {wave: $w, exit: $rc, at: $now}
       | event({event: "dispatch-refused", ticket: $t, wave: $w, exit: $rc}; $now) end' \
-    --arg t "$REFUSED_TICKET" --argjson rc "$1" || true
+    --arg t "$REFUSED_TICKET" --argjson rc "$1"
   exit "$1"
 }
 

@@ -116,8 +116,6 @@ stop_worker() {
   for p in $tree; do kill -KILL "$p" 2>/dev/null || true; done
 }
 
-# A worker lives while its runner or any process of its session's group
-# does (#792; state_session_alive).
 # truncated_attempt ticket attempt: the attempt's runner.pid is there but empty
 # and no process of its session lives: a host restart truncated its folder
 # (#824).
@@ -126,6 +124,8 @@ truncated_attempt() {
   [ -e "$d/runner.pid" ] && [ ! -s "$d/runner.pid" ] && ! state_session_alive "$d" ""
 }
 
+# A worker lives while its runner or any process of its session's group
+# does (#792; state_session_alive).
 worker_alive() { # pid ticket attempt
   state_session_alive "$RUN_DIR/workers/$2.$3" "$1"
 }
