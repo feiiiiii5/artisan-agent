@@ -448,7 +448,7 @@ test_check_passes_when_every_step_is_cited_or_there_is_no_experience_section() {
 # judge passes it with no screenshot (#825).
 test_check_flags_a_journey_step_ticket_with_no_built_screenshot_criterion() {
   steps_graph
-  jq '.tickets["5"].steps = ["Checkout: Confirm payment"]' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
+  jq '.tickets["5"].steps = ["Checkout: Confirm payment"] | .tickets["5"].acceptance |= map(select(test("built screenshot") | not))' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
   local out=""
   assert_status 1 "$TP" check "$PLANS" --graph "$GRAPH"
   out=$("$TP" check "$PLANS" --graph "$GRAPH" 2>&1 || true)
