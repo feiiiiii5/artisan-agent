@@ -93,7 +93,7 @@
 #
 # TESTS_TIMES=1 prints, after the summary, the seconds each test took, slowest
 # first, one "<seconds> <file>: <test>" line per test, to find what to speed
-# up. The clock is bash's EPOCHREALTIME (bash 5) or whole seconds (bash 3.2).
+# up. The clock is /proc/uptime, else EPOCHREALTIME or whole seconds (now).
 # TESTS_TIMES=files prints the same per file instead: one "<seconds> <file>"
 # line per test file (its tests' seconds added up, so under -j it is work, not
 # wall-clock), slowest first. Tests never see TESTS_TIMES.
@@ -120,9 +120,16 @@ export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.invalid
 
 
-# now: the time in seconds, with a fraction where this bash has EPOCHREALTIME.
+# now: seconds on a clock for durations, with a fraction where there is one.
+# /proc/uptime (Linux) never steps back; the wall clock does, such as WSL2's by
+# 2s, which gave tests negative durations (#856). Elsewhere (macOS) it is the
+# wall clock: EPOCHREALTIME, or whole seconds on bash 3.2.
 now() {
-  if [ -n "${EPOCHREALTIME:-}" ]; then
+  local up=
+  if [ -r /proc/uptime ]; then
+    read -r up _ </proc/uptime
+    echo "$up"
+  elif [ -n "${EPOCHREALTIME:-}" ]; then
     echo "${EPOCHREALTIME/,/.}"
   else
     date +%s
