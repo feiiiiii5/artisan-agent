@@ -77,6 +77,17 @@ test_an_open_ticket_keeps_the_plan_not_done() {
   assert_eq '[2]' "$(jq -c '.open' <<<"$out")"
 }
 
+test_an_open_ticket_only_the_body_lists_keeps_the_plan_not_done() {
+  # Ticket 3 sits under its spec, so it isn't a sub-issue of the plan (#818).
+  plan_fixture
+  jq '.body = "## Tickets\n- [ ] #1\n- [ ] #3\n"' "$FAKE_GH_DIR/issue-10.json" >"$FAKE_GH_DIR/t" && mv "$FAKE_GH_DIR/t" "$FAKE_GH_DIR/issue-10.json"
+  git merge -q --no-ff -m "merge run/p1" run/p1
+  git push -q origin main
+  local out=; out=$("$PD" --repo local/sample 10 || true)
+  assert_eq false "$(jq .done <<<"$out")"
+  assert_eq '[3]' "$(jq -c '.open' <<<"$out")"
+}
+
 test_a_closed_ticket_no_run_merged_does_not_hold_the_plan_back() {
   # Closed by hand (wontfix, a human check): no run recorded a merge for it.
   plan_fixture

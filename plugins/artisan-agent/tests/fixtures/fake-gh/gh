@@ -192,7 +192,7 @@ no_runner_jobs() { # id attempt
 }
 NO_RUNNER_MESSAGE="The job was not acquired by Runner of type hosted even after multiple attempts"
 
-api_method=GET api_fields= api_input= api_jq= api_escapes=
+api_paginate= api_method=GET api_fields= api_input= api_jq= api_escapes=
 if [ "${1:-}" = api ]; then
   shift
   api_args=("$@") api_rest=()
@@ -200,7 +200,7 @@ if [ "${1:-}" = api ]; then
   while [ $# -gt 0 ]; do
     case "$1" in
       --jq|-q) api_jq=$2; shift 2; continue ;;
-      --paginate) shift; continue ;;
+      --paginate) api_paginate=1; shift; continue ;;
     esac
     api_rest+=("$1")
     case "$1" in
@@ -355,7 +355,8 @@ case "${1:-} ${2:-}" in
         need_issue "$n"
         list='[]'
         [ -f "$FAKE_GH_DIR/sub_issues-$n.json" ] && list=$(cat "$FAKE_GH_DIR/sub_issues-$n.json")
-        for b in $(printf '%s' "$list" | jq -r '.[]'); do jq -c '{number, title, state, labels}' "$(issue_file "$b")"; done | jq -s . ;;
+        for b in $(printf '%s' "$list" | jq -r '.[]'); do jq -c '{number, title, state, labels}' "$(issue_file "$b")"; done | jq -s --arg all "$api_paginate" \
+          'if $all == "" or length == 0 then .[:30] else range(0; length; 30) as $i | .[$i:$i + 30] end' ;;
       repos/*/issues/*/parent)
         n=${path%/parent}; n=${n##*/}
         need_issue "$n"
