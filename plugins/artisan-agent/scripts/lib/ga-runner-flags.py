@@ -44,23 +44,23 @@ def runner_rules(path):
             if line.startswith("## "):
                 inside = line[3:].strip().lower() == "runner rules"
                 continue
-            m = RULE.match(line) if inside else None
+            m = RULE.match(line.replace("**", "")) if inside else None
             if not m:
                 continue
             values = re.findall(r"`([^`]+)`", m.group(2)) or m.group(2).split(",")
-            values = [v.strip() for v in values if v.strip()]
+            # a value is its first word: what follows is prose about it
+            values = [v.split()[0].rstrip(".;:") for v in values if v.strip()]
             if m.group(1).lower().startswith("pool"):
                 pools.update(v.lower() for v in values)
             else:
-                pickers.update(v.split("@")[0] for v in values)
+                pickers.update(v.split("@")[0].lower() for v in values)
     return pools, pickers
 
 
 def reads_picker(text, sources):
     """Whether text reads an output, other than fallback, of one of the jobs."""
-    return any(out != "fallback" for src, out in
-               re.findall(r"\bneeds\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)", text)
-               if src in sources)
+    read = r"\bneeds\.([A-Za-z0-9_-]+)\.outputs(?:\.|\[')([A-Za-z0-9_-]+)"
+    return any(src in sources and out != "fallback" for src, out in re.findall(read, text))
 
 
 def picker_jobs(jobs, pickers):
@@ -68,7 +68,7 @@ def picker_jobs(jobs, pickers):
     found = set()
     for job, body in jobs.items():
         uses = re.search(r"^\s*uses\s*:\s*['\"]?([^\s'\"#@]+)", "\n".join(body), re.M)
-        if uses and any(("/" + uses.group(1)).endswith("/" + p) for p in pickers):
+        if uses and any(("/" + uses.group(1).lower()).endswith("/" + p) for p in pickers):
             found.add(job)
     while True:
         more = {job for job, body in jobs.items() if job not in found
@@ -112,8 +112,11 @@ def flags(path, name, pools, pickers):
     picked = picker_jobs(jobs, pickers)
     for job, body in jobs.items():
         text = "\n".join(body)
-        m = re.search(r"^\s*runs-on\s*:(.*(?:\n\s+-.*)*)", text, re.M)
-        runs_on = m.group(1) if m else ""
+        # everything under runs-on:, whether scalar, list, mapping or folded
+        own = blocks(body, 1, indent(body[0]))
+        runs_on = "\n".join(own.get("runs-on", [])).partition(":")[2]
+        if "matrix." in runs_on:
+            runs_on += "\n" + "\n".join(own.get("strategy", []))
         runs_on = re.sub(r"(^|\s)#.*", "", runs_on)
         labels = {l.lower() for l in re.findall(r"[A-Za-z0-9_.-]+", runs_on)}
         self_hosted = bool(labels & (pools | {"self-hosted"})) or reads_picker(runs_on, picked)

@@ -312,3 +312,53 @@ test_unreadable_runner_rules_are_reported() {
   assert_contains "$(cat "$TEST_TMPDIR/err")" "could not read team-org/std's runner rules"
   assert_eq '[]' "$(pool_flags)"
 }
+
+test_every_way_of_writing_runs_on_reaches_the_pool() {
+  seed
+  cat >"$P/.github/workflows/deploy.yml" <<'EOF'
+on:
+  push:
+jobs:
+  pick:
+    uses: Acme/CI-Shared/.github/workflows/runner-picker.yml@v1
+  deploy-mapping:
+    environment: production
+    runs-on:
+      group: ours
+      labels: build-pool
+    steps:
+      - run: ./deploy.sh
+  deploy-folded:
+    environment: production
+    runs-on: >-
+      build-pool
+    steps:
+      - run: ./deploy.sh
+  deploy-matrix:
+    environment: production
+    strategy:
+      matrix:
+        r: [build-pool]
+    runs-on: ${{ matrix.r }}
+    steps:
+      - run: ./deploy.sh
+  deploy-picked:
+    needs: pick
+    environment: production
+    runs-on: ${{ fromJSON(needs.pick.outputs['runner']) }}
+    steps:
+      - run: ./deploy.sh
+EOF
+  echo '{"protection_rules":[{"type":"required_reviewers"}]}' >"$G/env-production.json"
+  team_rules '- **Pool label**: build-pool (the shared PC).' '- Runner picker: acme/ci-shared/.github/workflows/runner-picker.yml.'
+  out=$(show)
+  assert_eq '["deploy-folded deploy-on-self-hosted","deploy-mapping deploy-on-self-hosted","deploy-matrix deploy-on-self-hosted","deploy-picked deploy-on-self-hosted"]' "$(pool_flags)"
+}
+
+test_the_runner_rules_are_read_from_a_standards_repo_on_any_default_branch() {
+  seed; pool_workflow
+  team_rules '- Pool label: `build-pool`'
+  git -C "$TEST_TMPDIR/origins/team-org/std" branch -q -m main trunk
+  out=$(show)
+  assert_contains "$(pool_flags)" 'deploy-home deploy-on-self-hosted'
+}

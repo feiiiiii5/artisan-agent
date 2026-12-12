@@ -1258,7 +1258,7 @@ team_standards() {
     echo "project-setup.sh: could not read $std's runner rules; only runs-on: self-hosted is checked" >&2
     return 0
   fi
-  git -C "$dir" show origin/main:CODING_STANDARDS.md 2>/dev/null || true
+  git -C "$dir" show origin/HEAD:CODING_STANDARDS.md 2>/dev/null || true
 }
 
 outside_plan() { # repo answers -> the plan JSON
@@ -1291,7 +1291,7 @@ outside_plan() { # repo answers -> the plan JSON
   fi
   rules=$(mktemp)
   team_standards "$repo" "$answers" >"$rules"
-  flags=$(provider_op runner-flags "$repo" "$slug" "$rules") || die "could not read the workflows' runners"
+  flags=$(provider_op runner-flags "$repo" "$slug" "$rules") || { rm -f "$rules"; die "could not read the workflows' runners"; }
   rm -f "$rules"
   jq -nc --arg state "$state" --arg slug "$slug" --arg vis "$vis" --argjson approvals "$approvals" \
     --argjson checks "$checks" --argjson settings "$settings" --argjson ruleset "$ruleset" \
