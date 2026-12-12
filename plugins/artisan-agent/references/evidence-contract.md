@@ -46,6 +46,10 @@ The verifier's result file, `results/verify-<t>.<v>.result.json` (`<v>` counts t
 
 `judge` trusts no count it can check. Each of the ticket's criteria takes the verdict entry with the same text (spaces and case aside), else the entry in its position when the counts agree; a criterion with no entry is unmet. The matching rule lives in one place, `scripts/lib/criteria.py` (`extract` reads the criteria from a body, `ticket` from an issue: the body's, else the newest triage "Agent Brief" comment's, the source kept in the plan as `acceptance_source`; `plan.sh build` lists a ticket with none in `criteria_missing` and `state.sh init` refuses that plan; `align` lines the verdict and the worker's claims up with them, the claims by the same rule: same text, else position when the worker's count matches the ticket's, else `claimed` stays null, never fuzzier, `tick` ticks the met ones on the ticket). The contract keeps the ticket's wording, so ticking the ticket's checkboxes always matches.
 
+## Measured criteria
+
+A criterion with a time limit, a repeat count or a load condition that names a proof command in backticks (`references/human-checks.md`, "Proof-command flags") is met only with that command's output (#815). `judge` copies the worker's recorded runs of it into the criterion's `evidence.checks`, so the verifier's evidence shows the output, and marks the criterion unmet when the record holds none. It leaves a `human` or `gate` criterion alone.
+
 ## Needs a human check
 
 A criterion only a person can verify (in game, by eye, on a real device, with outside access) belongs in a Human check ticket (`references/human-checks.md`), not an agent ticket. When one slips into an agent ticket anyway, the verifier marks it `"met": "human"`, with `evidence.why` saying what only a person can do there. It is for a criterion that code, tests, checks and the diff can't show; never for one that is merely hard to test.

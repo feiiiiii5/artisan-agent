@@ -455,6 +455,7 @@ cmd_start() {
     fi
     printf -- '- A criterion measured on the run'"'"'s PR or CI run after merge (a PR run'"'"'s wall time or duration, a run id, a PR'"'"'s CI timing): mark it "met": "human" with evidence.why saying it is measured after merge. No one in the run can observe it; it moves to the Human check and does not fail the ticket.\n'
     printf -- '- A criterion about CI, the merge gate or the PR ("CI green", "the PR shows / lists …", "merge gate green"): mark it "met": "gate" and don'"'"'t judge it. Workers never open PRs and the merge gate runs after you, so nothing in this checkout can show it; wave.sh merge'"'"'s gate is what satisfies it. Never for a criterion about code that runs CI or the merge gate: judge that one.\n'
+    printf -- '- A criterion with a time limit, a repeat count or a load condition names a proof command in backticks. The worker'"'"'s record holds that command and its output in the criterion'"'"'s evidence.checks; judge the output against the limit, and don'"'"'t run the measurement yourself. The output is copied into your evidence for you.\n'
     printf -- '- The acceptance criteria, verbatim and in order (also in %s):\n' "$cfile"
     if [ -n "$clisted" ]; then printf '%s\n' "$clines"
     else printf '%s' "$criteria" | jq -r 'to_entries[] | "  \(.key + 1). \(.value)"'; fi
@@ -886,6 +887,10 @@ cmd_judge() {
         | .evidence = ((.evidence | objects // {})
             + {why: "no built screenshot stored in the run folder for \($missing | join(", ")) (built-screenshot.sh capture puts it there and in the record'"'"'s built_screenshots)"})
       end)') || die "could not apply the built screenshots to #$t's criteria"
+  # A measured criterion (#815): the output of the proof command it names,
+  # from the worker's record, goes into its evidence; without it, unmet.
+  acc=$(printf '%s' "$acc" | python3 -I "$SCRIPT_DIR/lib/criteria.py" proof "$record") \
+    || die "could not add the proof commands' output to #$t's criteria"
   # A red recorded check: every criterion marked met that cites it is unmet;
   # one no criterion cites leaves no criterion shown met, nor any left to a
   # Human check or the merge gate (a broken build is not passed on to the

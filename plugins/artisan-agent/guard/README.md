@@ -12,6 +12,10 @@ The replaced-skill list is the single source. `guard.sh` generates three things 
 
 To replace another skill: add a line to `replaced-skills.list`, run `guard.sh hooks-json > ../hooks/hooks.json`, and run `tests/run.sh`.
 
+## The to-tickets hook
+
+`measured-criteria.sh` answers a typed `/mattpocock-skills:to-tickets` with `additionalContext` (#815): flag each criterion with a time limit, a repeat count or a load condition that names no proof command. The skill is upstream's and stays, so the hook adds to it and replaces nothing.
+
 ## The hook
 
 Matcher `^mattpocock-skills:(<names>)$`; `block-replaced.sh` blocks nothing. It answers `hookSpecificOutput.additionalContext` telling Claude that the Artisan means the replacement from `replaced-skills.list`, to ignore the upstream skill's instructions and to invoke the replacement through the Skill tool with the typed `command_args`. It never sets `suppressOriginalPrompt`, which Claude Code documents only for `UserPromptSubmit`. It fires only on what a person types; it does not fire when Claude calls the Skill tool. Research: `research/hook-block-typed-skill` and `research/deny-plugin-skill` on `origin`.
