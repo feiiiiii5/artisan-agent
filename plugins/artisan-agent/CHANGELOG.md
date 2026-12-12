@@ -2,6 +2,12 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.22.1 (2026-12-12)
+
+A fix for workers in projects that record two or more checks, shipped from run p815-1212 as an urgent ticket.
+
+- **Hand-in checks:** `checks.sh run --worker` no longer runs the full suite in the worker's foreground once a project records a second check. The suite `checks.sh suite` builds joins every recorded check, so each one is left out and listed in `not_run`; the worker's full suite still runs through `worker-suite.sh`. Before, a worker ran every check itself, often past the 600-second limit of a Bash call (#873).
+
 ## 0.22.0 (2026-12-12)
 
 Test selection by change risk (spec #793, ADR 0008), from run p850-1211. A change runs the tests it can affect, not the full suite, unless its risk is high. The end gate runs the full suite before anything reaches main.
