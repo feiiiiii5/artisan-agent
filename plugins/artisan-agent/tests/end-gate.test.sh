@@ -35,14 +35,6 @@ team_upstream_line() { # commit a new pr-boundaries line upstream
   git_quiet -C "$up" commit -q -m "boundary $1"
 }
 
-cut_all() {
-  local n=
-  for n in $("$E" prs "$RUN_DIR" --json | jq -r '.[].n'); do
-    printf 'Body of PR %s, written with upstream pr.\n' "$n" >"$TEST_TMPDIR/body-$n.md"
-    "$E" cut "$RUN_DIR" "$n" --body-file "$TEST_TMPDIR/body-$n.md" >/dev/null
-  done
-}
-
 prs() { # one line per PR: head base tickets-in-title
   local f=
   for f in "$FAKE_GH_DIR"/pr-*.json; do
@@ -769,7 +761,7 @@ test_retry_after_fixing_the_setup_carries_on_with_the_end_gate() {
   assert_eq 2 "$(wc -l <"$SETUP_LOG" | tr -d ' ')" "the setup ran for each PR"
   assert_eq "" "$(git -C "$PROJECT" diff "$M3" pr/r1/2)"
   assert_eq true "$(state_get '.decisions[] | select(.kind == "end-gate-setup") | .applied')"
-  assert_not_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR")" "next: decide"
+  assert_not_contains "$("$SCRIPTS/wave.sh" status "$RUN_DIR")" "end-gate-setup:"
   "$E" finish "$RUN_DIR" >/dev/null
   assert_eq ended "$("$E" status "$RUN_DIR")"
 }

@@ -11,6 +11,10 @@ Run a defined set of work to done: a plan, several plans, individual tickets, a 
 
 Wherever this skill puts something in front of the Artisan (the plan, a wave digest, a question, the run summary), follow `${CLAUDE_PLUGIN_ROOT}/ARTISAN.md`. Findings tickets, issue comments and wave reports follow the voice standards (`VOICE_STANDARDS.md`; ARTISAN.md rule 7). Wherever it lists tickets, use a markdown table, never a numbered list: one row per ticket, with its number and a short plain description together (such as "#12 (retry failed uploads)"), its wave or blockers, its model, and its expected output or status.
 
+## First: is the plugin current?
+
+Before anything else, run `${CLAUDE_PLUGIN_ROOT}/scripts/version-notice.sh 2>/dev/null`. If it prints something, say it as printed, first in your first message, then carry on. If it prints nothing, say nothing about versions. Skip it when `/artisan-agent:craft` handed over to you and has just run it.
+
 ## Two tiers
 
 You are the **Run chat**. You stay light: you hold the plan, show progress, take the Artisan's decisions and start each wave. You never dispatch a worker, merge or close a ticket yourself.
@@ -45,7 +49,7 @@ This skill is Claude-callable, so another pipeline step can hand it work. Dispat
 
 ## Process
 
-**An open run first.** Before step 1, run `${CLAUDE_PLUGIN_ROOT}/scripts/run-digest.sh`. If it prints a digest, a run is open in this repo: open with the digest as printed and carry that run on from step 6; plan nothing new until the Artisan asks. Neither tier ever stops to compact: before each launch, whenever woken and before every message you send, check your context with `${CLAUDE_PLUGIN_ROOT}/scripts/drain.sh chat <run folder> --transcript <this chat's transcript, named by the plugin's start-up line>`, and add the one-line warning (or the one-time fallback ask) it calls for, as `references/context-drain.md` says.
+**An open run first.** Before step 1, run `${CLAUDE_PLUGIN_ROOT}/scripts/run-digest.sh`. If it prints a digest, a run is open in this repo: open with the digest as printed (after the version notice, if any) and carry that run on from step 6; plan nothing new until the Artisan asks. Neither tier ever stops to compact: before each launch, whenever woken and before every message you send, check your context with `${CLAUDE_PLUGIN_ROOT}/scripts/drain.sh chat <run folder> --transcript <this chat's transcript, named by the plugin's start-up line>`, and add the one-line warning (or the one-time fallback ask) it calls for, as `references/context-drain.md` says.
 
 ### 1. Read the queue and build the graph
 
@@ -187,7 +191,7 @@ When `status` says `done`, or the run halts, report:
 
 Blocked tickets and unmerged branches go at the top of the table, not buried: the value of an unattended run is knowing exactly where it stopped. Below the table: the tickets filed during the run (a second table: ticket number and title, from ticket, triage outcome; the chat then offers triage), review remarks not acted on (count, by ticket), cost against the budget, the merge gate table `end-gate.sh finish` printed (what the merge gates cost and how long gates waited on the Artisan), and the integration branch ready for its PR to `main`. Release the state lock (`state.sh unlock <run folder> "$ARTISAN_WRITER_PID"`) once the run has ended.
 
-Before the summary, when `status` says `done`, run the end gate and cut the PRs to `main` (`${CLAUDE_PLUGIN_ROOT}/scripts/end-gate.sh`; `${CLAUDE_PLUGIN_ROOT}/references/end-gate.md`): it lists every deferred gate and carried card, the PRs follow the `pr-boundaries` guardrail, and `end-gate.sh finish` takes the `in-run` labels off.
+Before the summary, when `status` says `done`, run the end gate and cut the PRs to `main` (`${CLAUDE_PLUGIN_ROOT}/scripts/end-gate.sh`; `${CLAUDE_PLUGIN_ROOT}/references/end-gate.md`): it lists every deferred gate and carried card; a run with no slice gate is one PR with no boundary question, else the PRs follow the `pr-boundaries` guardrail. Offer the packet's answers, 'approve, merge and release' (`approve --release`) or 'approve and merge' (`approve --merge`) beside plain approval; after either, run `end-gate.sh finish` as a background task, since it waits for every check. Then `end-gate.sh finish` takes the `in-run` labels off.
 
 Then every run gets its retro: `/artisan-agent:retro` (`${CLAUDE_PLUGIN_ROOT}/skills/retro/SKILL.md`).
 

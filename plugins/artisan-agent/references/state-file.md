@@ -237,6 +237,8 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `shadow_misses` | absent: none (#846). `[{test, tickets}]`: with `test_selection: shadow`, a local merge gate's failed test outside the selection it would have run (`wave.sh` `gate_shadow`, from the JUnit files `test_results` names), one per test per gate, with the gate's tickets. A shadow miss gates nothing. The gate's `shadow-miss` event names the tests, and each of the gate's tickets has the comparison as `tickets.<t>.shadow` (`{mode, ticket, measured, why?, selection, files, results, failed, misses, unattributed}`; `measured: false` with a `why` starting "not measured" when there are no results) |
 | `end_gate.suite` | absent: the full suite has not run on the integration tip (`{tip, command, passed, log, at}`, set by `end-gate.sh suite` and `open`; `cut` wants `passed` for the current tip and `suite_command`; #840) |
 | `end_gate.remote_cleanup` | absent: not approved, so no branch on the remote is deleted (`{approved}`, set by `end-gate.sh approve`; #649) |
+| `end_gate.after` | absent: a plain approval, so `finish` merges nothing unless `end_gate.auto_merge` (`merge` or `release`, set by `end-gate.sh approve --merge\|--release`; #861) |
+| `end_gate.released` | absent: the release command has not succeeded (`{commit, at}`, set by `end-gate.sh finish`; #861) |
 | `overrun_gates` | `[]`: no overrun gate opened |
 | `usage_park` | `null`: dispatch is not parked on plan usage |
 | `quarantined` | `[]`: no test quarantined |

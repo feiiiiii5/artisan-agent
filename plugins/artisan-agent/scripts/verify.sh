@@ -426,16 +426,24 @@ cmd_start() {
     # verifier judges it through selection.sh risk, which runs the extra
     # tests (the full suite when high) and writes what ran for the judge.
     if [ -n "$riskout" ]; then
-      printf -- '- The change risk (ADR 0008). Run this one command before the checks above, from your checkout. It judges the change risk on %s, applies the risk floors, runs the extra tests the judgment names (the full suite when the risk is high) and writes what ran where the judge reads it. A red run of it makes every criterion unmet; never run those tests again yourself:\n' "claude-sonnet-5-5"
+      printf -- '- The change risk (ADR 0008). Run this one command before the checks above, from your checkout. It judges the change risk on %s, applies the risk floors, runs the extra tests the judgment names (the full suite when the risk is high, unless the recorded checks below run it: then it says so and runs none) and writes what ran where the judge reads it. A red run of it makes every criterion unmet; never run those tests again yourself:\n' "claude-sonnet-5-5"
       local rfloor=""
       rfloor=$(get -r --arg t "$t" '.plan.tickets[$t].risk_floor? // "" | select(IN("low", "medium", "high")) // ""')
       local tighten=""
       tighten=$(get -r '[(.misses // [])[] | "#\(.ticket // "?") missed \(.test // "the full suite")"] | first // ""')
-      printf '    $ %q risk --base %q --head %q --ticket %q --config %q%s%s%s%s --out %q\n' "$PLUGIN_DIR/scripts/selection.sh" \
+      # On a local gate the recorded checks below run the suite when it is one
+      # of them or all of them joined (#851): the risk step leaves a high
+      # risk's full suite to them, so it runs once. A part this machine can't
+      # run is the worker's CI run's, as for the checks.
+      local incheck=""
+      if [ -n "$suite" ] && [ "$gate" != ci ] \
+        && { jq -e --arg s "$suite" 'any(.checks[]?; .command == $s)' <<<"$checks" >/dev/null \
+          || [ "$("$SCRIPT_DIR/checks.sh" suite --file "$std" 2>/dev/null)" = "$suite" ]; }; then incheck=" --suite-in-checks"; fi
+      printf '    $ %q risk --base %q --head %q --ticket %q --config %q%s%s%s%s%s --out %q\n' "$PLUGIN_DIR/scripts/selection.sh" \
         "$base" "$tip" "$tfile" "$MAIN/.artisan-agent/config.yml" "$([ -z "$suite" ] || printf ' --suite %q' "$suite")" \
         "$([ -z "$rfloor" ] || printf ' --risk-floor %s' "$rfloor")" \
         "$([ -z "$tighten" ] || printf ' --tighten %q' "$tighten")" \
-        "$([ ! -s "$RUN_DIR/learned-floor.txt" ] || printf ' --learned %q' "$RUN_DIR/learned-floor.txt")" "$RUN_DIR/$riskout"
+        "$([ ! -s "$RUN_DIR/learned-floor.txt" ] || printf ' --learned %q' "$RUN_DIR/learned-floor.txt")" "$incheck" "$RUN_DIR/$riskout"
     fi
     # A journey-step ticket's built screenshots (#333): the verifier compares
     # each with its design screenshot and lists what differs; the judge
@@ -935,11 +943,36 @@ cmd_judge() {
   if [ -n "$risk_file" ]; then
     risk=$(jq -c 'if type == "object" then . else error("not a record") end' "$RUN_DIR/$risk_file" 2>/dev/null) \
       || risk='{"risk": null, "reason": "not judged: the verifier did not run the change-risk step", "ran": "none"}'
+    # ran: checks (#851): the suite ran once, in the recorded checks, each
+    # under its own command: the one check the suite is, or all of them when
+    # it joins them. The record then names it as what ran, with the local
+    # outcome: passed only when each part this machine runs has a result and
+    # passed, else failed names the first that does not. Parts this machine
+    # can't run are the worker's CI run's (left_to_ci); a suite that is all
+    # of them ran none here.
+    risk=$(jq -c --argjson res "$cres" --argjson ck "$ck" '
+      if .ran == "checks" then
+        . as $r | ($ck.ci_only // []) as $ci | ($ck.commands + $ci) as $all
+        | (if any($all[]; . == $r.command) then [$r.command] else $all end) as $cmds
+        | [$cmds[] | select(. as $c | $ci | index($c) | not)] as $local
+        | [$cmds[] | select(. as $c | $ci | index($c))] as $toci
+        | [$local[] as $c | {command: $c, result: ([$res.results[]? | select(.command == $c and .ci != true)] | first)}] as $parts
+        | ([$parts[] | select(.result.passed != true)] | first) as $bad
+        | (if $toci == [] then {} else {left_to_ci: $toci} end) as $lc
+        | if $cmds != [] and $local == [] then
+            del(.command) + {ran: "none", why: "the full suite runs only on CI: the worker'"'"'s CI run stands for it"} + $lc
+          else
+            . + {ran: "suite"} + $lc
+            + if $parts == [] then {exit_code: null, passed: false, failed: .command}
+              elif $bad == null then {exit_code: 0, passed: true}
+              else {exit_code: $bad.result.exit_code, passed: false, failed: $bad.command} end
+          end
+      else . end' <<<"$risk") || die "could not read the suite's outcome into the change risk of #$t"
     acc=$(printf '%s' "$acc" | jq -c --argjson r "$risk" '
       if $r.ran == "none" or $r.passed != false then . else
         map(.met = false | del(.human) | del(.gate)
           | .evidence = ((.evidence | objects // {})
-              + {why: "the change-risk step'"'"'s \(if $r.ran == "suite" then "full suite" else "extra tests" end) failed: `\($r.command)` exited \($r.exit_code)"}))
+              + {why: "the change-risk step'"'"'s \(if $r.ran == "suite" then "full suite" else "extra tests" end) failed: `\($r.failed // $r.command)` \(if $r.exit_code == null then "was not run by the recorded checks" else "exited \($r.exit_code)" end)"}))
       end') || die "could not apply the change risk to #$t's criteria"
     apply 'attempt_cost($t; "verify.\($v).risk"; $c)
       | .costs.workers_usd = ([.tickets[].cost_usd // 0] | add // 0)

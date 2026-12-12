@@ -28,7 +28,9 @@ setup_end() { # gates-json
     git_quiet -C "$wt" merge --no-ff -m "Merge #$n" "agent/$n"
     eval "M$n=\$(git -C \"\$wt\" rev-parse HEAD)"
   done
-  local gates='[{"kind": "end"}]'
+  # A slice gate, so the pr-boundaries guardrail applies: a run with none is
+  # one PR (#861).
+  local gates='[{"kind": "slice", "slice": "export"}, {"kind": "end"}]'
   [ $# -eq 0 ] || gates=$1
   jq -n --argjson gates "$gates" '
     def t($n; $s; $p): {title: "Ticket \($n)", slice: $s, plan: $p, model: "claude-sonnet-5-5", estimate_usd: 0.25,
@@ -60,3 +62,11 @@ product_boundary() { # slice|plan|ticket: as setup records it, in the PR it land
   git_quiet -C "$PROJECT" commit -m "setup"
 }
 
+
+cut_all() {
+  local n=
+  for n in $("$E" prs "$RUN_DIR" --json | jq -r '.[].n'); do
+    printf 'Body of PR %s, written with upstream pr.\n' "$n" >"$TEST_TMPDIR/body-$n.md"
+    "$E" cut "$RUN_DIR" "$n" --body-file "$TEST_TMPDIR/body-$n.md" >/dev/null
+  done
+}
