@@ -59,6 +59,8 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 # shellcheck source=lib/state-lib.sh
 . "$SCRIPT_DIR/lib/state-lib.sh"
+# shellcheck source=lib/version-lib.sh
+. "$SCRIPT_DIR/lib/version-lib.sh"
 # shellcheck source=lib/gate-lib.sh
 . "$SCRIPT_DIR/lib/gate-lib.sh"
 state_require_jq
@@ -328,26 +330,6 @@ cmd_due() {
 
 # --------------------------------------------------------------- the sweep
 
-# The highest plugin version installed beside the running one (the cache keeps
-# one folder per version), else the running one.
-plugin_versions() {
-  local own= dir=
-  own=$(jq -r '.version // "0"' "$PLUGIN_DIR/.claude-plugin/plugin.json" 2>/dev/null || echo 0)
-  dir=${ARTISAN_PLUGIN_VERSIONS_DIR:-$(dirname "$PLUGIN_DIR")}
-  python3 -I - "$own" "$dir" <<'PY'
-import os, re, sys
-own, d = sys.argv[1], sys.argv[2]
-def key(v):
-    return tuple(int(x) if x.isdigit() else 0 for x in re.split(r"[.+-]", v))
-vs = [own]
-try:
-    vs += [n for n in os.listdir(d) if re.match(r"^\d+\.\d+", n)]
-except OSError:
-    pass
-print(own, max(vs, key=key))
-PY
-}
-
 sweep_gates() {
   local g= nums=
   g=$(gate_lines)
@@ -409,7 +391,7 @@ sweep_changes() {
     done
   fi
   mem_set --argjson g "$src" '.guardrails = $g'
-  read -r own latest <<<"$(plugin_versions)"
+  read -r own latest <<<"$(plugin_versions "$PLUGIN_DIR")"
   have=$(mem_get '.plugin_version // ""')
   [ -n "$have" ] || have=$own
   [ "$latest" = "$have" ] || out="$out- A new plugin version is installed: $latest (was $have); it applies from the next wave.

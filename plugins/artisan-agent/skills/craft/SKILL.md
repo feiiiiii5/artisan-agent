@@ -10,6 +10,10 @@ The front door. The Artisan says what they need in plain words; you propose a **
 
 Wherever you put something in front of the Artisan, follow `${CLAUDE_PLUGIN_ROOT}/ARTISAN.md`: lead with the problem, arrive with a recommendation, show the reasoning and the strongest rejected alternative. Use `GLOSSARY.md` vocabulary ("pipeline", never "workflow") and respect `docs/adr/`. Tracker commands come from `docs/agents/issue-tracker.md`; label strings from `docs/agents/triage-labels.md`.
 
+## First: is the plugin current?
+
+Before anything else, run `${CLAUDE_PLUGIN_ROOT}/scripts/version-notice.sh 2>/dev/null`. If it prints something, say it as printed, first in your first message, then carry on. If it prints nothing, say nothing about versions.
+
 ## 1. Check for an open run first
 
 Look for a run that is open in this repo: a run folder under `.artisan-agent/runs/` that isn't finished, or an open `plan` issue the Artisan has approved. If one exists, tell the Artisan in one line (`${CLAUDE_PLUGIN_ROOT}/scripts/run-digest.sh --line` prints it) and ask whether this request is about that run or new work. For the run, hand over to `/artisan-agent:implement-plan` with no arguments (that resumes the run), which owns resume and opens with the digest; don't summarize its state yourself. A new request then continues below, and an approved small item may be added to that run (section 4).
