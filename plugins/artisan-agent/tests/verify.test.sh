@@ -198,6 +198,21 @@ test_v_two_starts_at_once_launch_one_verifier() {
   [ ! -e "$RUN_DIR/workers/verify-1.2" ] || fail "a second verifier was launched"
 }
 
+# uutils mkdir can let two concurrent calls both create one folder (#856), so
+# the claim must not rest on mkdir refusing: here it never does.
+test_v_a_held_claim_holds_even_when_mkdir_lets_a_second_call_through() {
+  setup_wave
+  returned_ticket
+  mkdir -p "$TEST_TMPDIR/bin" "$RUN_DIR/verify/claims/1.1"
+  printf '#!/bin/sh\nexec %s -p "$@"\n' "$(command -v mkdir)" >"$TEST_TMPDIR/bin/mkdir"
+  chmod +x "$TEST_TMPDIR/bin/mkdir"
+  echo "$CHAT" >"$RUN_DIR/verify/claims/1.1/pid"   # a live start's claim
+  PATH="$TEST_TMPDIR/bin:$PATH" ARTISAN_VERIFIER_UP_SECONDS=1 \
+    assert_status 8 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1
+  assert_eq 0 "$(state_get '.tickets["1"].verifications // [] | length')" "a second start launched"
+  assert_eq "$CHAT" "$(cat "$RUN_DIR/verify/claims/1.1/pid")" "the claim is still its holder's"
+}
+
 test_v_a_start_that_fails_before_launching_does_not_wedge_the_attempt() {
   setup_wave
   returned_ticket
