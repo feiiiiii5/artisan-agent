@@ -530,7 +530,7 @@ write_checking_verifier() {
   cat >"$FAKE_CLAUDE_SCRIPT_VERIFIER" <<'EOF2'
 set -e
 key=$(basename "$ARTISAN_RESULT_FILE" .result.json)
-cmd=$(sed -n 's/^    \$ //p' "$ARTISAN_RUN_DIR/prompts/$key.md")
+cmd=$(sed -n 's/^    \$ //p' "$ARTISAN_RUN_DIR/prompts/$key.md" | grep -v 'selection.sh risk' || true)
 if [ -n "${VERIFIER_FOUND:-}" ]; then eval "$cmd"' -- "$VERIFIER_FOUND"' >/dev/null || true
 else eval "$cmd" >/dev/null || true; fi
 jq --arg cites "${VERIFIER_CITES:-}" '{verdict: "pass", acceptance: [.[] | {criterion: ., met: true,
@@ -1062,7 +1062,7 @@ test_v_a_spot_check_mismatch_is_filed_though_the_verifier_runs_the_checks_again(
   two_checks
   cat >"$FAKE_CLAUDE_SCRIPT_VERIFIER" <<'EOF2'
 key=$(basename "$ARTISAN_RESULT_FILE" .result.json)
-cmd=$(sed -n 's/^    \$ //p' "$ARTISAN_RUN_DIR/prompts/$key.md")
+cmd=$(sed -n 's/^    \$ //p' "$ARTISAN_RUN_DIR/prompts/$key.md" | grep -v 'selection.sh risk' || true)
 eval "$cmd" >/dev/null || true
 eval "$cmd" >/dev/null || true   # the second run finds no cover, and overwrites the results
 jq '{acceptance: [.[] | {criterion: ., met: true, evidence: {diff: "hello.txt"}}]}' \
@@ -1204,6 +1204,19 @@ test_v_a_high_risk_change_runs_the_full_suite_in_the_verifier() {
   [ ! -e "$TEST_TMPDIR/ran.txt" ] || fail "the selection ran for a high-risk change"
   assert_eq 'high|suite|sh check.sh|true' \
     "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .passed] | map(tostring) | join("|")')"
+}
+
+test_v_a_high_risk_change_leaves_the_suite_to_the_recorded_checks_on_a_local_gate() { # #851
+  setup_wave
+  record_checks
+  write_checking_verifier
+  risk_project '{"risk": "high", "reason": "rewrites the suite", "tests": []}'
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "--suite-in-checks"
+  judge_verifier 1
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  assert_eq 'high|checks' "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran] | join("|")')"
 }
 
 test_v_a_miss_rework_is_high_risk_by_its_risk_floor_and_runs_the_full_suite() {

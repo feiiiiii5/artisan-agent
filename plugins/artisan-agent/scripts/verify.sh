@@ -428,11 +428,17 @@ cmd_start() {
       rfloor=$(get -r --arg t "$t" '.plan.tickets[$t].risk_floor? // "" | select(IN("low", "medium", "high")) // ""')
       local tighten=""
       tighten=$(get -r '[(.misses // [])[] | "#\(.ticket // "?") missed \(.test // "the full suite")"] | first // ""')
-      printf '    $ %q risk --base %q --head %q --ticket %q --config %q%s%s%s%s --out %q\n' "$PLUGIN_DIR/scripts/selection.sh" \
+      # On a local gate the recorded checks below run the suite when it is
+      # the recorded checks joined and none is left to CI (#851): the risk
+      # step leaves a high risk's full suite to them, so it runs once.
+      local incheck=""
+      if [ -n "$suite" ] && [ "$gate" != ci ] && [ "$cionly" = '[]' ] \
+        && [ "$("$SCRIPT_DIR/checks.sh" suite --file "$std" 2>/dev/null)" = "$suite" ]; then incheck=" --suite-in-checks"; fi
+      printf '    $ %q risk --base %q --head %q --ticket %q --config %q%s%s%s%s%s --out %q\n' "$PLUGIN_DIR/scripts/selection.sh" \
         "$base" "$tip" "$tfile" "$MAIN/.artisan-agent/config.yml" "$([ -z "$suite" ] || printf ' --suite %q' "$suite")" \
         "$([ -z "$rfloor" ] || printf ' --risk-floor %s' "$rfloor")" \
         "$([ -z "$tighten" ] || printf ' --tighten %q' "$tighten")" \
-        "$([ ! -s "$RUN_DIR/learned-floor.txt" ] || printf ' --learned %q' "$RUN_DIR/learned-floor.txt")" "$RUN_DIR/$riskout"
+        "$([ ! -s "$RUN_DIR/learned-floor.txt" ] || printf ' --learned %q' "$RUN_DIR/learned-floor.txt")" "$incheck" "$RUN_DIR/$riskout"
     fi
     # A journey-step ticket's built screenshots (#333): the verifier compares
     # each with its design screenshot and lists what differs; the judge
