@@ -360,6 +360,36 @@ test_a_plan_issue_with_a_task_list_and_no_sub_issues_still_resolves() {
           body: "## Tickets\n- [ ] #1 (ticket 1)\n- [x] #2 (ticket 2)\n"}' >"$FAKE_GH_DIR/issue-70.json"
   local out=; out=$("$RS" --repo local/sample 70)
   assert_eq "1,2" "$(jq -r '.tickets | map(.number) | join(",")' <<<"$out")"
+  assert_eq '[{"plan":70,"body_only":[1,2],"sub_issue_only":[]}]' "$(jq -c .plan_differences <<<"$out")"
+}
+
+# A ticket under its spec can't also be a sub-issue of its plan, so it is only
+# in the plan body's "## Tickets" list (#818).
+test_a_plan_resolves_to_its_sub_issues_and_its_body_list_each_once() {
+  use_fake_gh
+  jq -n '{number: 70, id: 1070, title: "Plan 1: x", state: "open", labels: [{name: "plan"}],
+          body: "## Tickets\r\n- [ ] #2 (ticket 2)\r\n- [ ] #3 (ticket 3)\r\n- [ ] #3 (again)\r\n\r\n## Notes\r\n- [ ] #4 (not a ticket of this plan)\r\n"}' >"$FAKE_GH_DIR/issue-70.json"
+  echo '[1,2]' >"$FAKE_GH_DIR/sub_issues-70.json"
+  local out=; out=$("$RS" --repo local/sample 70)
+  assert_eq "1,2,3" "$(jq -r '.tickets | map(.number) | join(",")' <<<"$out")"
+  assert_eq "70,70,70" "$(jq -r '.tickets | map(.from) | join(",")' <<<"$out")"
+  assert_eq '[{"plan":70,"body_only":[3],"sub_issue_only":[1]}]' "$(jq -c .plan_differences <<<"$out")"
+}
+
+test_a_plan_whose_sub_issues_and_body_list_agree_reports_no_difference() {
+  scope_tracker
+  assert_eq '[]' "$("$RS" --repo local/sample "$P1" | jq -c .plan_differences)"
+}
+
+test_a_plan_with_more_than_one_page_of_sub_issues_resolves_to_all_of_them() {
+  use_fake_gh
+  local n=
+  for n in $(seq 101 131); do
+    jq -n --argjson n "$n" '{number: $n, id: $n, title: "t\($n)", state: "open", labels: [], body: ""}' >"$FAKE_GH_DIR/issue-$n.json"
+  done
+  jq -n '{number: 70, id: 1070, title: "Plan 1: x", state: "open", labels: [{name: "plan"}], body: ""}' >"$FAKE_GH_DIR/issue-70.json"
+  jq -nc '[range(101; 132)]' >"$FAKE_GH_DIR/sub_issues-70.json"
+  assert_eq 31 "$("$RS" --repo local/sample 70 | jq '.tickets | length')"
 }
 
 test_a_queued_request_plan_issue_is_not_a_plan_to_run() {
