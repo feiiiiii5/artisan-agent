@@ -15,13 +15,16 @@
 #       command runs one; while a wave's orchestrator holds the lock, its own
 #       sweep records it from steering/<ticket>.<attempt>.json).
 #   lever.sh add <run-dir> <ticket> --model M --estimate-usd N [--title T]
-#                [--minutes N] [--expected-files a,b/] [--priority N]
+#                [--minutes N] [--expected-files a.sh,b.sh] [--priority N]
 #                [--approve] [--by NAME]
 #       add a ticket to the running run. Without --approve it records nothing
 #       and prints the one-line approval: model, estimate and the new run
 #       budget (the scope gate). --approve refuses (6) without
 #       --expected-files: a ticket with none overlaps every other ticket in
 #       wave-width.sh, so it would run alone in every wave it joins (#660).
+#       It refuses (6), approved or not, a directory in --expected-files (a
+#       path ending in "/", or naming a directory), and warns on stderr, naming
+#       them, when the ticket overlaps more than half the queued tickets (#835).
 #       With --approve the ticket joins the scope at a priority above the plan's (default 1; 0 is a planned ticket), and
 #       dispatches in the next wave ahead of lower-priority tickets. Both the
 #       estimate and the overrun allowance on it join the run budget.
@@ -58,6 +61,8 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/lib/state-lib.sh"
 # shellcheck source=lib/wave-lib.sh
 . "$SCRIPT_DIR/lib/wave-lib.sh"
+# shellcheck source=lib/paths-lib.sh
+. "$SCRIPT_DIR/lib/paths-lib.sh"
 state_require_jq
 
 usage() { state_usage "$0"; }
@@ -168,6 +173,34 @@ escalation_tests() {
   rm -f "$draft"
 }
 
+# refuse_directories ticket files: an expected file is a file. A directory
+# entry overlaps every queued ticket touching anything under it, so it holds
+# them all back (#835). A path is looked up in the integration worktree and the
+# main checkout.
+refuse_directories() {
+  local t="$1" p=
+  while IFS= read -r p; do
+    case "$p" in
+      "") continue ;;
+      */) ;;
+      *) [ -d "$MAIN/$p" ] || { [ -n "$RUN_IWT" ] && [ -d "$RUN_IWT/$p" ]; } || continue ;;
+    esac
+    refuse "#$t: --expected-files $p is a directory, which overlaps every ticket touching anything under it; name the files it will change"
+  done <<<"${2//,/$'\n'}"
+}
+
+# warn_wide_overlap ticket files: to stderr, the queued tickets the wave picker
+# will hold while this one runs, when they are more than half the queue (#835).
+warn_wide_overlap() {
+  get -r --arg t "$1" --arg files "$2" "$PATHS_JQ"'
+    . as $s | ($files | split(",") | map(select(. != ""))) as $mine
+    | [.tickets | to_entries[] | select(.key != $t and .value.status == "queued") | .key] as $queued
+    | [$queued[] | select(. as $k | paths_overlap($mine; $s.plan.tickets[$k].expected_files // null) != null)]
+    | if length * 2 <= ($queued | length) then empty
+      else "lever.sh: warning: #\($t) overlaps \(length) of the \($queued | length) queued tickets, which are held while it runs: "
+        + (sort_by(tonumber) | map("#" + .) | join(", ")) end' >&2
+}
+
 cmd_add() { # kind run-dir ticket ...
   local kind="$1"
   shift
@@ -199,9 +232,11 @@ cmd_add() { # kind run-dir ticket ...
   [ "$(get '.end_gate.status // "" | . == "ended"')" != true ] || refuse "the run has ended"
   [ "$kind" = urgent ] || [ -z "$esc" ] || usage
   [ "$kind" != urgent ] || tests=$(escalation_tests "$t" "$esc" "$files") || exit "$?"
+  [ "$kind" != add ] || refuse_directories "$t" "$files"
   [ "$kind" != add ] || [ "$approve" -eq 0 ] || [ -n "${files//,/}" ] \
-    || refuse "#$t has no --expected-files: a ticket with none runs alone in every wave it joins; name the paths it will touch (a/,b.sh)"
+    || refuse "#$t has no --expected-files: a ticket with none runs alone in every wave it joins; name the paths it will touch (a/x.sh,b.sh)"
   approval_line "$kind" "$t" "$model" "$est" "$title"
+  [ "$kind" != add ] || [ -z "${files//,/}" ] || warn_wide_overlap "$t" "$files"
   if [ "$kind" = add ] && [ "$approve" -eq 0 ]; then
     echo "Nothing is recorded. Approve with: lever.sh add $RUN_DIR $t --model $model --estimate-usd $est --expected-files ${files:-<paths>} --approve"
     return 0
