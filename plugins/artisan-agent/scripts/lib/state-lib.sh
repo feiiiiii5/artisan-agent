@@ -212,7 +212,9 @@ state_with_lock() {
   trap 'state_unlock "'"$run_dir"'" "'"$pid"'" || true' EXIT
   "$@"
   state_unlock "$run_dir" "$pid" || true
+  # The caller's own exit trap (wave.sh dispatch, #824), if it named one.
   trap - EXIT
+  [ -z "${STATE_OUTER_TRAP:-}" ] || trap "$STATE_OUTER_TRAP" EXIT
 }
 
 # state_hand_lock run_dir from to: give a lock held by pid "from" to pid "to"

@@ -459,9 +459,12 @@ check_orchestrator_exit() { # id attempt wave classification
     (.orchestrators | map(.id == $id and .attempt == $a) | index(true)) as $i
     | if $i == null or .orchestrators[$i].exit != null or .orchestrators[$i].handoff != null then . else
     . as $s
-    | [.tickets | to_entries[] | select((.value.wave // 0) > 0 and .value.wave <= $w) | .key as $t | .value as $k
+    | [.tickets | to_entries[] | .key as $t | .value as $k
+     | select((($k.wave // 0) > 0 and $k.wave <= $w) or $k.dispatch_refused.wave == $w)
      | ($k | verified_pass) as $passed
-     | if $k.status == "in_flight" then {ticket: $t, why: "in flight, no verdict", cause: "no-verdict"}
+     | if $k.status == "queued" and $k.dispatch_refused.wave == $w and $s.ci_park == null and $s.base_park == null
+       then {ticket: $t, why: "queued, its dispatch refused (exit \($k.dispatch_refused.exit))", cause: "dispatch-refused"}
+       elif $k.status == "in_flight" then {ticket: $t, why: "in flight, no verdict", cause: "no-verdict"}
        elif $k.status != "returned" then empty
        elif ($passed | not) and $s.ci_park != null then empty   # parked on CI: left returned for the next orchestrator (#823)
        elif ($passed | not) then {ticket: $t, why: "returned, no verdict", cause: "no-verdict"}
@@ -469,6 +472,7 @@ check_orchestrator_exit() { # id attempt wave classification
        else empty end] as $u
     | (if $cause != "" then $cause
        elif any($u[]; .cause == "no-verdict") then "no-verdict"
+       elif any($u[]; .cause == "dispatch-refused") then "dispatch-refused"
        elif ($u | length) > 0 then "unmerged"
        else "" end) as $c
     | (.orchestrators | map(.id == $id and .attempt == $a) | index(true)) as $i
@@ -715,6 +719,7 @@ cmd_start() {
       *) usage ;;
     esac
   done
+  heal_empty_agent_refs
   ib=$(integration_branch)
   run_repo | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' \
     || die "the plan's repo must be owner/name on the tracker (as docs/agents/issue-tracker.md names it), not $(run_repo)"
@@ -814,6 +819,7 @@ cmd_launch() {
   done
   local wt= last= id= attempt= wave= pid= cls= me= deadline= minutes= prompt= runner= turns= name= again=""
   local -a ended=("" "" "")
+  heal_empty_agent_refs
   wave=1 attempt=1
   last=$(last_orchestrator)
   if [ -n "$last" ]; then
@@ -1354,6 +1360,11 @@ cmd_dispatch() {
     check_blockers "$t"
     "$SCRIPT_DIR/wave-width.sh" check "$RUN_DIR" "$t" || exit $?
   fi
+  # From here the ticket is dispatchable: a refusal is recorded, so the
+  # orchestrator's exit can't pass as completed with it still queued (#824).
+  REFUSED_TICKET=$t
+  STATE_OUTER_TRAP='note_refusal $?'
+  trap "$STATE_OUTER_TRAP" EXIT
 
   local ib= base= branch= n= wt= prev= repo= title= path= expected= estimate= minutes= model= turns= deadline= prompt= pid= ref=
   local pre= attempts=
@@ -1569,7 +1580,7 @@ EOF
   # starts. A stop between the launch and its record (the orchestrator
   # stopped at its deadline) then leaves a ticket the sweep takes the
   # launched attempt into, so the orchestrator's exit still names it (#190).
-  apply 'current_wave as $w | .tickets[$t] |= (.worktree = $wt | .base = $base | .wave = $w)' \
+  apply 'current_wave as $w | .tickets[$t] |= (.worktree = $wt | .base = $base | .wave = $w | del(.dispatch_refused))' \
     --arg t "$t" --arg wt "$wt" --arg base "$base"
 
   read_extra_args
@@ -1591,6 +1602,19 @@ EOF
       "$(awk -v now="$(state_now)" -v m="$minutes" 'BEGIN { printf "%d", now + m * 120 }')"
   fi
   printf '%s\n' "$pid"
+}
+
+# note_refusal status: cmd_dispatch's exit trap. A dispatchable ticket still
+# queued after a failed dispatch keeps tickets.<t>.dispatch_refused (#824).
+REFUSED_TICKET=
+note_refusal() { # status
+  [ "$1" -ne 0 ] || return 0
+  STATE_OUTER_TRAP=
+  apply 'if .tickets[$t].status != "queued" then . else
+      current_wave as $w | .tickets[$t].dispatch_refused = {wave: $w, exit: $rc, at: $now}
+      | event({event: "dispatch-refused", ticket: $t, wave: $w, exit: $rc}; $now) end' \
+    --arg t "$REFUSED_TICKET" --argjson rc "$1" || true
+  exit "$1"
 }
 
 # The branch the Artisan's PRs go to (and an urgent ticket branches from).

@@ -118,6 +118,14 @@ stop_worker() {
 
 # A worker lives while its runner or any process of its session's group
 # does (#792; state_session_alive).
+# truncated_attempt ticket attempt: the attempt's runner.pid is there but empty
+# and no process of its session lives: a host restart truncated its folder
+# (#824).
+truncated_attempt() {
+  local d="$RUN_DIR/workers/$1.$2"
+  [ -e "$d/runner.pid" ] && [ ! -s "$d/runner.pid" ] && ! state_session_alive "$d" ""
+}
+
 worker_alive() { # pid ticket attempt
   state_session_alive "$RUN_DIR/workers/$2.$3" "$1"
 }
@@ -242,6 +250,14 @@ sweep() {
   while IFS=$'\x1f' read -r t n; do
     [ -n "$t" ] || continue
     next=$(( $n + 1 ))
+    # A launch never recorded whose folder is truncated (#824): requeued, so
+    # the next dispatch takes the attempt after it.
+    if truncated_attempt "$t" "$next" && [ ! -s "$RESULTS/$t.$next.result.json" ]; then
+      step "$STATE_JQ_DEFS"'.tickets[$t].attempts += 1 | requeued($t; $cause; $now)' \
+        --arg t "$t" --arg cause empty-attempt-folder --argjson now "$now"
+      flown=
+      continue
+    fi
     runner=$(cat "$RUN_DIR/workers/$t.$next/runner.pid" 2>/dev/null) || runner=""
     state_is_uint "$runner" || continue
     step "$STATE_JQ_DEFS"'
@@ -281,7 +297,11 @@ sweep() {
       final=1
     fi
     # The result's status comes with the check that it is an object.
-    if [ -n "$final" ] && [ -f "$result" ] && state_fields "$result" result_status -- \
+    if [ ! -s "$result" ] && [ ! -s "$exit_record" ] && truncated_attempt "$t" "$attempt"; then
+      # The restart truncated the attempt's folder (#824): no attempt used,
+      # whatever became of the orchestrator.
+      step "$STATE_JQ_DEFS"'requeued($t; $cause; $now)' --arg t "$t" --arg cause empty-attempt-folder --argjson now "$now"
+    elif [ -n "$final" ] && [ -f "$result" ] && state_fields "$result" result_status -- \
       'if type == "object" then [.status // "complete"] else error end' 2>/dev/null; then
       record=$result
       # The worker does not write its cost; its session's JSON output does.

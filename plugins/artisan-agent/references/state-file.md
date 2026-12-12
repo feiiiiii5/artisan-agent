@@ -113,7 +113,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 - and an `exception` with `reason: "no-criteria"` (#480: `verify.sh start` found no acceptance criteria on the ticket and blocked it; the question names the ticket and what to add)
 - and `overrun` (`gate`, `issue`, `gate_actions: ["defer"]`, `options`) and `usage` (`window`, `resets_at`, `options`)
 - and `base-red` (#195: merging is parked on a red base, `base_park`; decided by `wave.sh unpark-base` with `choice: "base fixed"`)
-- and `orchestrator-exit` (#171: the orchestrator exited without finishing its wave; `cause`: `nonzero-exit`, `error_max_turns`, `budget`, `deadline`, `not-completed`, `no-verdict` or `unmerged`; `wave`, `tickets` (its wave's unfinished tickets), `detail`, `orchestrator`, `attempt`, `restarts` (the wave's automatic restarts before this exit, #707), `options: ["resume", "retry", "halt"]`, and `applied` once `wave.sh status` or `launch` carried the answer out).
+- and `orchestrator-exit` (#171: the orchestrator exited without finishing its wave; `cause`: `nonzero-exit`, `error_max_turns`, `budget`, `deadline`, `not-completed`, `no-verdict`, `dispatch-refused` (#824) or `unmerged`; `wave`, `tickets` (its wave's unfinished tickets), `detail`, `orchestrator`, `attempt`, `restarts` (the wave's automatic restarts before this exit, #707), `options: ["resume", "retry", "halt"]`, and `applied` once `wave.sh status` or `launch` carried the answer out).
 - and `end-gate-setup` (#182: the project's `worktree_setup` failed in a PR's worktree at `end-gate.sh cut`; `gate: "end"`, `pr`, `branch`, `question`, `command`, `exit` (124 for a timeout, `null` when it never started), `stderr` (its last lines), `detail`, `options: ["retry", "bypass"]`, and `applied` once that PR is cut)
 - Answered, it is `status: "decided"` with `decided_at` and the decision record's fields (`choice`, `by`, `job?`, `why?`, `guardrail_level?`, `reach?`, `area?`, `confidence?`, `redirect?`, `note?`: the steering note of a base-red retry): `state.sh decide`, or the gate action that answered it
 
@@ -202,7 +202,8 @@ One entry per line: the longer rows of the table above continue here, a clause t
 | `questions[]` gate fields | `raised_at: "gate"`, `gate`, `gate_issue` and `item` (`{card: n}` or `{uncertainty: n}`) an open decision the Artisan sent from a review gate (`gate-action.sh triage`, #232), which the end gate waits on until it has a `ruling` |
 | `auto_retry` | the attempt number of the ticket's one automatic retry (#464): `wave.sh dispatch` sets it when the last attempt failed with `kind: "not-completed"` and no automatic retry ran yet, after committing that attempt's uncommitted work as a WIP commit. A second not-completed attempt that is this one blocks the ticket with an exception decision even with attempts left; the gate's packet says the retry ran |
 | `steering` | `[{attempt, note, at}]`, each time the Artisan stopped the worker and gave notes (`lever.sh steer`, `references/run-levers.md`). Not a failure: it is not in `failures` and uses none of the ticket's attempts; the notes go into the next worker's prompt |
-| `requeues` | `[{attempt, reason, at}]`, each time a worker died with its orchestrator (the orchestrator vanished or crashed too: a host restart, #824) and the sweep put the ticket back to `queued`. Not a failure: it is not in `failures` and uses none of the ticket's attempts; the event is `requeued` with `reason: "host-restart"`. A worker that is gone while its orchestrator runs is still a failed attempt |
+| `requeues` | `[{attempt, reason, at}]`, each time a worker died with its orchestrator (the orchestrator vanished or crashed too: a host restart, #824) and the sweep put the ticket back to `queued`. Not a failure: it is not in `failures` and uses none of the ticket's attempts; the event is `requeued` with `reason: "host-restart"`. A worker that is gone while its orchestrator runs is still a failed attempt, unless its `runner.pid` is empty (a truncated folder): then it is requeued with `reason: "empty-attempt-folder"` |
+| `dispatch_refused` | `{wave, exit, at}`, when `wave.sh dispatch` failed on a dispatchable ticket and left it `queued` (#824); a later dispatch of the ticket removes it. The wave's orchestrator then exits unclean (`dispatch-refused`); the event is `dispatch-refused` |
 | `urgent` | `true` for an urgent ticket (`lever.sh urgent`): dispatched on the one extra slot above Max Agents, from `main`, never on the frontier or merged into the integration branch; it ships through its own end gate (`urgent_gates`) |
 | `shipped` | an urgent ticket once `end-gate.sh urgent-finish` has run: `{pr, main_merged_into, sync_commit, at}` |
 | `ready_for_human` | a `queued` ticket only, never a Human check, written by the reconciler: `true` while the tracker labels it `ready-for-human`, so `drain.sh handoff`, `human.sh parked` and `status.json`, which read no tracker, count it as the Artisan's hands-on ticket before `human.sh setup` gives it a `human` record (#736, #744). Absent otherwise |
@@ -225,7 +226,8 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `findings[].wave` | absent: the finding is listed in the run's table but in no wave's |
 | `relays` | `[]` |
 | `tickets.<n>.auto_retry` | absent: the ticket has had no automatic retry (#464) |
-| `tickets.<n>.requeues` | absent: no attempt of the ticket was lost with its orchestrator (#824) |
+| `tickets.<n>.requeues` | absent: no attempt of the ticket was lost with its orchestrator or to a truncated folder (#824) |
+| `tickets.<n>.dispatch_refused` | absent: no dispatch of the ticket has failed since the last that didn't (#824) |
 | `pushed` | `{}`: no ticket branch pushed, nothing to delete |
 | `lessons` | `[]` |
 | `review_gates` | `[]` |
@@ -319,6 +321,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `guardrail-base-kept` (`wave`, `ref_commit`, `in_force`, `decision`: the Artisan kept the guardrails as of the run's base) for the run's own steps
 - `halted` (`wave`, `tickets`; `reason: "orchestrator-exit"` when the Artisan answered an orchestrator-exit decision `halt`)
 - and `resumed` (`wave`) for the run as a whole
+- `dispatch-refused` (`ticket`, `wave`, `exit`: a dispatch of a dispatchable ticket failed and left it queued, #824)
 - `orchestrator-exit` (`id`, `attempt`, `wave`, `cause`, `tickets`, `detail`, `restarts`: an orchestrator exited without finishing its wave and a decision was queued, #171)
 - `orchestrator-restart` (`id`, `attempt`, `wave`, `cause`, `tickets`, `detail`, `restart`, `cap`: an orchestrator exited without finishing its wave and was restarted without a decision, #707; `wave.sh report` counts the wave's as `restarts`)
 - and `handoff` (`id`, `attempt`, `wave`, `reason`, `percent`)
@@ -429,7 +432,7 @@ The retro's balance (`retro.py facts`, `rubber_stamp`, `leverage` and `open_deci
 1. A result file, once the worker has ended (above, under `result`): recorded. `complete` → `returned`; `blocked` → `blocked`; `failed` → a failed attempt.
 2. An exit record and no result file: a failed attempt.
 3. Past `deadline_at`: the worker, every process descended from it and its session's process group are stopped (TERM, then KILL after `ARTISAN_STOP_GRACE` seconds, default 5) and it is a failed attempt.
-4. The runner pid is not alive and no process of the session's group is (#792): a failed attempt (a crash that wrote nothing), unless the run's latest orchestrator is `vanished` or `crashed` too (a host restart, #824): the ticket is requeued, no attempt used, with a `requeued` event (`reason: host-restart`) and the lost attempt kept in `requeues`.
+4. The runner pid is not alive and no process of the session's group is (#792): a failed attempt (a crash that wrote nothing), unless the run's latest orchestrator is `vanished` or `crashed` too (a host restart, #824): the ticket is requeued, no attempt used, with a `requeued` event (`reason: host-restart`) and the lost attempt kept in `requeues`. An empty `runner.pid` (the folder truncated) requeues it too, whatever the orchestrator did (`reason: empty-attempt-folder`).
 
 A failed attempt appends to `failures` and sends the ticket back to `queued`, or, once `attempts` reaches `attempts_per_ticket`, to `blocked` with an `exception` decision queued for the Artisan. The sweep then logs new complete lines of every findings file and recomputes `costs`.
 

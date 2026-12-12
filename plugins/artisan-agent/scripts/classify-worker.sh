@@ -26,7 +26,10 @@
 #   failed turns                      hit --max-turns with no such result file
 #   failed error                      claude reported an error
 #   failed crashed                    no readable JSON output
-#   failed vanished                   no exit record and the runner is gone
+#   failed vanished                   no exit record and the runner is gone, or
+#                                     its runner.pid is empty (a folder a host
+#                                     restart truncated, #824) and no process of
+#                                     the session's group lives
 #
 # Every "failed" is a failed attempt. A worker's session is judged by its
 # result text, never by its exit code alone.
@@ -72,6 +75,12 @@ if [ ! -f "$exit_record" ]; then
   if [ ! -f "$worker_dir/runner.pid" ]; then
     echo "classify-worker.sh: no attempt $attempt of ticket $ticket in $run_dir" >&2
     exit 2
+  fi
+  # An empty runner.pid is a truncated folder (#824): the file is written whole
+  # (detach_write_pid), so it is never empty while a runner starts.
+  if [ ! -s "$worker_dir/runner.pid" ] && ! state_session_alive "$worker_dir" ""; then
+    echo "failed vanished"
+    exit 0
   fi
   # A pid we cannot read is an error, never a dead session.
   runner_pid=$(cat "$worker_dir/runner.pid" 2>/dev/null) || runner_pid=
