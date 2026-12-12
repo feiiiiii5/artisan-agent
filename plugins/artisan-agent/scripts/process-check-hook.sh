@@ -7,7 +7,11 @@
 [ "${ARTISAN_ROLE:-}" = worker ] || exit 0
 input=$(cat)
 command=$(jq -r '.tool_input.command // ""' <<<"$input" 2>/dev/null) || exit 0
-grep -Eq '(^|[;&|({])[[:space:]]*git([[:space:]]+(-[Cc][[:space:]]+[^[:space:]]+|-[^[:space:]]+))*[[:space:]]+commit([[:space:];&|)]|$)' <<<"$command" || exit 0
+# One shell word, quoted parts and all, then `git [options] commit` as a command,
+# after any environment assignments.
+word='([^[:space:]"'"'"']|"[^"]*"|'"'"'[^'"'"']*'"'"')+'
+commit="(^|[;&|({])[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=($word)?[[:space:]]+)*git([[:space:]]+(-[Cc][[:space:]]+$word|-$word))*[[:space:]]+commit([[:space:];&|)]|\$)"
+grep -Eq "$commit" <<<"$command" || exit 0
 transcript=$(jq -r '.transcript_path // ""' <<<"$input" 2>/dev/null) || exit 0
 [ -r "$transcript" ] || exit 0
 called=$(jq -R 'fromjson? | .message.content? | arrays | .[] | select(.type? == "tool_use" and .name == "Skill")

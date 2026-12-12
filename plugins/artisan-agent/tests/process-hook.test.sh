@@ -60,3 +60,10 @@ test_hooks_json_runs_the_check_after_bash() {
   assert_contains "$(jq -r '.hooks.PostToolUse[] | select(.matcher == "Bash") | .hooks[].command' "$PLUGIN_ROOT/hooks/hooks.json")" \
     "scripts/process-check-hook.sh"
 }
+
+test_quoted_option_values_and_an_environment_prefix_still_count() {
+  transcript
+  assert_contains "$(hook worker 'git -C "/a b" commit -m x')" "mattpocock-skills:tdd"
+  assert_contains "$(hook worker 'git -c user.name="A B" commit -m x')" "mattpocock-skills:tdd"
+  assert_contains "$(hook worker 'GIT_EDITOR=true git commit')" "mattpocock-skills:tdd"
+}
