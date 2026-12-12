@@ -63,8 +63,9 @@
 #     selected_tests_command; none when there are none. In shadow mode
 #     nothing runs. With --suite-in-checks (#851) the verifier's recorded
 #     checks run the full suite anyway, so a high risk runs nothing here
-#     (ran: checks): the suite runs once, through checks.sh, and its result
-#     is in the results ledger (ADR 0006).
+#     (ran: checks, command: the suite): the suite runs once, through
+#     checks.sh, and verify.sh judge copies its outcome from the checks'
+#     results into the record (ran: suite, exit_code, passed).
 # It writes one JSON record to --out (and prints it): mode, risk, reason,
 # judged ({risk, reason, tests, model, cost_usd}, or null), floors (the ones
 # that applied: {area | default | ticket | tightened, risk}), floor, tests (the extra tests),
@@ -377,7 +378,7 @@ cmd_risk() {
   if [ "$mode" = shadow ]; then
     why="shadow mode: nothing extra runs"
   elif [ "$(jq -r .risk <<<"$rec")" = high ]; then
-    if [ "$incheck" = 1 ]; then ran=checks why="the recorded checks run the full suite, so it runs once, there"
+    if [ "$incheck" = 1 ]; then ran=checks command=$suite why="the recorded checks run the full suite, so it runs once, there"
     elif [ -n "$suite" ]; then ran=suite command=$suite; else why="the risk is high, and no suite command was given"; fi
   elif [ "$(jq '.tests | length' <<<"$rec")" -gt 0 ]; then
     ran=tests command=$(jq -r --arg c "$stc" '(.tests | map(@sh) | join(" ")) as $t
@@ -390,7 +391,8 @@ cmd_risk() {
   fi
   jq --arg ran "$ran" --arg why "$why" --arg c "$command" --argjson rc "$rc" --arg log "$log" '
     . + {ran: $ran}
-    + (if $ran == "none" or $ran == "checks" then {why: $why}
+    + (if $ran == "none" then {why: $why}
+       elif $ran == "checks" then {why: $why, command: $c}
        else {command: $c, exit_code: $rc, passed: ($rc == 0), log: $log} end)' <<<"$rec" | tee "$out"
 }
 

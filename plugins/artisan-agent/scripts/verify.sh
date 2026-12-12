@@ -933,6 +933,13 @@ cmd_judge() {
   if [ -n "$risk_file" ]; then
     risk=$(jq -c 'if type == "object" then . else error("not a record") end' "$RUN_DIR/$risk_file" 2>/dev/null) \
       || risk='{"risk": null, "reason": "not judged: the verifier did not run the change-risk step", "ran": "none"}'
+    # ran: checks (#851): the suite ran once, in the recorded checks. The
+    # record then names it as what ran, with the outcome the checks gave it.
+    risk=$(jq -c --argjson res "$cres" '
+      if .ran == "checks" then
+        . as $r | ([$res.results[]? | select(.command == $r.command)] | first) as $c
+        | if $c == null then . else . + {ran: "suite", exit_code: $c.exit_code, passed: $c.passed} end
+      else . end' <<<"$risk") || die "could not read the suite's outcome into the change risk of #$t"
     acc=$(printf '%s' "$acc" | jq -c --argjson r "$risk" '
       if $r.ran == "none" or $r.passed != false then . else
         map(.met = false | del(.human) | del(.gate)

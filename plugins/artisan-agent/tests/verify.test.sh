@@ -1206,9 +1206,10 @@ test_v_a_high_risk_change_runs_the_full_suite_in_the_verifier() {
     "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .passed] | map(tostring) | join("|")')"
 }
 
-test_v_a_high_risk_change_leaves_the_suite_to_the_recorded_checks_on_a_local_gate() { # #851
+test_v_a_high_risk_change_runs_the_suite_once_for_the_tree_on_a_local_gate() { # #851
   setup_wave
   record_checks
+  printf '#!/bin/sh\necho call >>%s/suite-calls.txt\n[ ! -e BROKEN ] && echo "suite ok"\n' "$TEST_TMPDIR" >"$PROJECT/check.sh"
   write_checking_verifier
   risk_project '{"risk": "high", "reason": "rewrites the suite", "tests": []}'
   returned_ticket
@@ -1216,7 +1217,10 @@ test_v_a_high_risk_change_leaves_the_suite_to_the_recorded_checks_on_a_local_gat
   assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "--suite-in-checks"
   judge_verifier 1
   assert_eq "pass 2/2" "$JUDGE_OUT"
-  assert_eq 'high|checks' "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran] | join("|")')"
+  assert_eq 1 "$(wc -l <"$TEST_TMPDIR/suite-calls.txt" | tr -d ' ')" "the stub suite counts its calls across the risk step and the recorded checks"
+  assert_eq 'high|suite|sh check.sh|0|true' \
+    "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .exit_code, .passed] | map(tostring) | join("|")')" \
+    "the risk record names the suite and the outcome the checks gave it"
 }
 
 test_v_a_miss_rework_is_high_risk_by_its_risk_floor_and_runs_the_full_suite() {

@@ -227,7 +227,7 @@ test_risk_leaves_the_full_suite_to_the_recorded_checks_when_told_they_run_it() {
   risk --suite-in-checks || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
   [ ! -e "$TEST_TMPDIR/suite.txt" ] || fail "the suite ran here as well as in the recorded checks"
   [ ! -e "$TEST_TMPDIR/ran.txt" ] || fail "the selection ran for a high-risk change"
-  assert_eq 'high|checks' "$(jq -r '[.risk, .ran] | join("|")' "$TEST_TMPDIR/risk.json")"
+  assert_eq 'high|checks|echo suite >>'"$TEST_TMPDIR"'/suite.txt' "$(jq -r '[.risk, .ran, .command] | join("|")' "$TEST_TMPDIR/risk.json")"
   assert_contains "$(jq -r .why "$TEST_TMPDIR/risk.json")" "the recorded checks run the full suite"
 }
 
