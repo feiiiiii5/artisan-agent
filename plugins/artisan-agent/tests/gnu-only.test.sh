@@ -38,6 +38,17 @@ test_every_spelling_of_a_bare_in_place_sed_is_flagged() {
   assert_eq "1 2 3 4 5 6" "$(flagged)"
 }
 
+test_an_empty_suffix_attached_to_i_and_a_full_path_are_flagged() {
+  seed "se@d -i'' 's/a/b/' f" 'se@d -i"" s/a/b/ f' "/usr/bin/se@d -i s/a/b/ f" "/bin/aw@k -v x=\"\$y\" 'BEGIN {}'"
+  assert_eq "1 2 3 4" "$(flagged)"
+}
+
+test_a_gnu_operator_on_a_later_line_of_a_quoted_sed_script_is_flagged() {
+  seed "se@d -e '" "  s/a\\|b/x/" "' f" "se@d -E '" "  s/a|b/x/" "' f" \
+    "se@d -n '" "  /a\\+/p' f # portable: runs on Linux only"
+  assert_eq "1" "$(flagged)"
+}
+
 test_in_place_sed_with_a_suffix_passes() {
   seed "se@d -i.bak 's/a/b/' f && rm f.bak" "se@d -i '' 's/a/b/' f" 'se@d -i "" -e s/a/b/ f' \
     "se@d -n '/-i/p' f | grep -i x" "# se@d -i edits in place"

@@ -1002,7 +1002,7 @@ EOF
   [ "$(state_lock_holder "$RUN_DIR")" = "$runner" ] \
     || die "$id started (pid $runner) but did not take the state lock; see $RUN_DIR/workers/$id.$attempt/runner.log"
   awk -v id="$id" -v t="$turns" -v e="$estimate" \
-    'BEGIN { printf "wave.sh: %s has %d turns and an estimate of $%.2f (cap $%.2f)\n", id, t, e, e * 2 }' >&2 # portable: numbers only
+    'BEGIN { printf "wave.sh: %s has %d turns and an estimate of $%.2f (cap $%.2f)\n", id, t, e, e * 2 }' >&2 # portable: a ticket id and numbers
   printf '%s %s %s\n' "$id" "$attempt" "$runner"
   # The step after a launch, from the script itself (#237): a chat holding
   # older skill text still learns it.
