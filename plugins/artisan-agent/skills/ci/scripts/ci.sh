@@ -68,7 +68,7 @@
 # read (recommend and file: no plan or recommendations recorded, an unknown
 # number, a ticket that could not be filed; checklist-file: an item unknown or
 # not missing, a ticket that could not be filed), 2 bad usage (checklist: also
-# a provider with no adapter), 2 bad usage, 3 no architecture
+# a provider with no adapter), 3 no architecture
 # sketch, 4 recommend on a repo with no CI of its own. Nothing is built or
 # installed.
 set -euo pipefail
@@ -79,7 +79,7 @@ PLUGIN=$(cd "$SKILL_SCRIPTS/../../.." && pwd)
 . "$PLUGIN/scripts/lib/config-lib.sh"
 
 die() { printf 'ci.sh: %s\n' "$*" >&2; exit 1; }
-usage() { printf 'usage: ci.sh plan|build|pr|copied|recommend|checklist [--repo DIR] [--floor N] | ci.sh file N... | checklist-file ITEM... [--repo DIR] [--tracker-repo OWNER/NAME] [--label L]...\n' >&2; exit 2; }
+usage() { printf 'usage: ci.sh plan|build|pr|copied|recommend|checklist [--repo DIR] [--floor N] | ci.sh file N... | ci.sh checklist-file ITEM... [--repo DIR] [--tracker-repo OWNER/NAME] [--label L]...\n' >&2; exit 2; }
 
 [ $# -ge 1 ] || usage
 cmd=$1 repo= tracker_repo= floor=80
@@ -97,7 +97,8 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || usage; labels=$(jq -c --arg l "$2" '. + [$l]' <<<"$labels"); shift 2 ;;
     -* | '') usage ;;
     *[!0-9]*) [ "$cmd" = checklist-file ] || usage
-      case $1 in *[!a-z-]*) usage ;; esac
+      # A literal class: bash 3.2 reads [a-z] by the locale.
+      case $1 in *[!abcdefghijklmnopqrstuvwxyz-]*) usage ;; esac
       ids+=("$1"); shift ;;
     *) [ "$cmd" = file ] || usage; ids+=("$1"); shift ;;
   esac
@@ -135,7 +136,7 @@ if [ "$cmd" = checklist ] || [ "$cmd" = checklist-file ]; then
     cmdline+=(--title "CI checklist: $(jq -r .item <<<"$item")")
     while IFS= read -r l; do cmdline+=(--label "$l"); done < <(jq -r '.[]' <<<"$labels")
     cmdline+=(--body-file -)
-    body=$(jq -r --arg p "$provider" '"The CI checklist in `/artisan-agent:ci` (the \($p) adapter) marks this item missing: \(.how).\n\nWhat it is and its trade-off: `${CLAUDE_PLUGIN_ROOT}/references/ci.md#\(.anchor)` in the artisan-agent plugin.\n"' <<<"$item")
+    body=$(jq -r --arg p "$provider" '"The CI checklist in `/artisan-agent:ci` (the \($p) adapter) marks this item missing: \(.how).\n\nWhat it is and its trade-off: the `\(.anchor)` entry of `references/ci.md` in the artisan-agent plugin.\n"' <<<"$item")
     if ! url=$("${cmdline[@]}" <<<"$body"); then
       printf '%s\n' "$filed" # what exists in the tracker already
       die "could not file checklist item $a"

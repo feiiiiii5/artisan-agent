@@ -182,13 +182,15 @@ test_the_named_missing_items_are_filed_as_needs_triage_tickets() {
   assert_eq "#1" "$(jq -r '.[0].ticket' <<<"$out")"
   assert_eq "CI checklist: Shard the slow suite" "$(jq -r .title "$FAKE_GH_DIR/issue-1.json")"
   assert_eq "needs-triage" "$(jq -r '.labels[].name' "$FAKE_GH_DIR/issue-1.json")"
-  assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-1.json")" "references/ci.md#shard"
+  assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-1.json")" 'the `shard` entry of `references/ci.md`'
+  assert_not_contains "$(jq -r .body "$FAKE_GH_DIR/issue-1.json")" 'CLAUDE_PLUGIN_ROOT' "a tracker reader can't expand it"
   assert_contains "$(jq -r .body "$FAKE_GH_DIR/issue-2.json")" "turn on the setup action's cache:"
 }
 
 test_nothing_is_filed_without_a_named_item() {
   tracker
   assert_status 2 "$CI" checklist-file --repo "$FIX/riley" --tracker-repo owner/repo
+  assert_status 2 "$CI" checklist-file SHARD --repo "$FIX/riley" --tracker-repo owner/repo
   assert_eq 0 "$(filed)"
 }
 
