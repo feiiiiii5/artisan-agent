@@ -561,17 +561,34 @@ op_runner_flags() {
   printf '%s\n' "$out"
 }
 
-# checklist [dir]: the CI checklist (#196, references/ci.md). Read-only: reads
-# the repo's workflows, test configs, .artisan-agent/config.yml and
-# CODING_STANDARDS.md `## Checks`, and prints one markdown table, an item per
-# row marked present, missing or n/a, with a one-line how-to and a link. The
-# detection is a heuristic over text: it says what the files show, and the
-# Artisan decides. A subshell, so its variables stay its own. Exit 2 when dir
-# is no directory.
-op_checklist() (
+# checklist [dir]: the CI checklist (#196, references/ci.md) as one markdown
+# table, an item per row marked present, missing or n/a, with a one-line how-to
+# and a link. checklist-items [dir]: the same items as JSON, [{item, anchor,
+# status, how}], for the CI skill to file the ones the Artisan names (#826).
+# Both are read-only (ga_checklist). Exit 2 when dir is no directory.
+op_checklist() {
+  local rows="" ref='${CLAUDE_PLUGIN_ROOT}/references/ci.md'
+  rows=$(ga_checklist "${1:-.}") || return $?
+  printf '| Item | Status | What the files show, or how | Reference |\n|---|---|---|---|\n'
+  [ -z "$rows" ] || while IFS=$'\t' read -r name status how anchor; do
+    printf '| %s | %s | %s | `%s#%s` |\n' "$name" "$status" "$how" "$ref" "$anchor"
+  done <<<"$rows"
+}
+
+op_checklist_items() {
+  local rows=""
+  rows=$(ga_checklist "${1:-.}") || return $?
+  jq -Rn '[inputs | select(length > 0) | split("\t") | {item: .[0], anchor: .[3], status: .[1], how: .[2]}]' <<<"$rows"
+}
+
+# ga_checklist [dir]: the checklist's items, one a line, "<item>\t<status>\t
+# <how>\t<anchor>". Reads the repo's workflows, test configs,
+# .artisan-agent/config.yml and CODING_STANDARDS.md `## Checks`. The detection
+# is a heuristic over text: it says what the files show, and the Artisan
+# decides. A subshell, so its variables stay its own.
+ga_checklist() (
 set +e +o pipefail
 
-ref='${CLAUDE_PLUGIN_ROOT}/references/ci.md'
 repo=${1:-.}
 [ -d "$repo" ] || { echo "checklist: no such directory: $repo" >&2; exit 2; }
 
@@ -596,10 +613,8 @@ have_wf=1
 [ -n "$wf" ] || have_wf=0
 
 # add <item> <present|missing|n/a> <one-line how> <reference anchor>
-rows=""
 add() { # name status how anchor
-  rows="$rows
-| $1 | $2 | $3 | \`$ref#$4\` |"
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"
 }
 
 # --- state of the items other items lean on ---
@@ -727,5 +742,4 @@ EOF2
   fi
 fi
 
-printf '| Item | Status | What the files show, or how | Reference |\n|---|---|---|---|%s\n' "$rows"
 )

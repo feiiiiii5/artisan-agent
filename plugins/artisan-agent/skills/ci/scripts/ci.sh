@@ -43,6 +43,20 @@
 #                                    unless --label says otherwise; prints
 #                                    [{id, ticket, url}]. One already filed is
 #                                    skipped; an unknown number files nothing.
+#        ci.sh checklist [--repo DIR]
+#                                    the CI checklist's table (references/ci.md),
+#                                    from the checklist setup operation of the
+#                                    project's CI provider adapter
+#                                    (ci_gate.provider, scripts/ci-provider.sh).
+#                                    Reads only.
+#        ci.sh checklist-file ITEM... [--repo DIR] [--tracker-repo OWNER/NAME] [--label L]...
+#                                    file the checklist items the Artisan named,
+#                                    by their anchor (shard, cache, ...), as
+#                                    tickets through tracker.sh (kind
+#                                    recommendation), label needs-triage unless
+#                                    --label says otherwise; prints [{anchor,
+#                                    ticket, url}]. An item that is unknown or
+#                                    not missing files nothing.
 #
 # A row is {kind (check, waiver or unproven), component, category, tool,
 # alternative, needs, proof, when (gate or scheduled), source (team, starter,
@@ -52,7 +66,9 @@
 #
 # Exit status: 0 ok, 1 a standards repo, pick line or check line that can't be
 # read (recommend and file: no plan or recommendations recorded, an unknown
-# number, a ticket that could not be filed), 2 bad usage, 3 no architecture
+# number, a ticket that could not be filed; checklist-file: an item unknown or
+# not missing, a ticket that could not be filed), 2 bad usage (checklist: also
+# a provider with no adapter), 2 bad usage, 3 no architecture
 # sketch, 4 recommend on a repo with no CI of its own. Nothing is built or
 # installed.
 set -euo pipefail
@@ -63,28 +79,75 @@ PLUGIN=$(cd "$SKILL_SCRIPTS/../../.." && pwd)
 . "$PLUGIN/scripts/lib/config-lib.sh"
 
 die() { printf 'ci.sh: %s\n' "$*" >&2; exit 1; }
-usage() { printf 'usage: ci.sh plan|build|pr|copied|recommend [--repo DIR] [--floor N] | ci.sh file N... [--repo DIR] [--tracker-repo OWNER/NAME] [--label L]...\n' >&2; exit 2; }
+usage() { printf 'usage: ci.sh plan|build|pr|copied|recommend|checklist [--repo DIR] [--floor N] | ci.sh file N... | checklist-file ITEM... [--repo DIR] [--tracker-repo OWNER/NAME] [--label L]...\n' >&2; exit 2; }
 
 [ $# -ge 1 ] || usage
 cmd=$1 repo= tracker_repo= floor=80
 labels='[]'
 ids=()
 shift
-case $cmd in plan | build | pr | copied | recommend | file) ;; *) usage ;; esac
+case $cmd in plan | build | pr | copied | recommend | file | checklist | checklist-file) ;; *) usage ;; esac
 while [ $# -gt 0 ]; do
   case $1 in
     --repo) [ $# -ge 2 ] || usage; repo=$2; shift 2 ;;
     --floor) [ "$cmd" = build ] && [ $# -ge 2 ] || usage; floor=$2; shift 2 ;;
-    --tracker-repo) [ "$cmd" = file ] && [ $# -ge 2 ] || usage; tracker_repo=$2; shift 2 ;;
-    --label) [ "$cmd" = file ] && [ $# -ge 2 ] || usage; labels=$(jq -c --arg l "$2" '. + [$l]' <<<"$labels"); shift 2 ;;
-    *[!0-9]* | '') usage ;;
+    --tracker-repo) case $cmd in file | checklist-file) ;; *) usage ;; esac
+      [ $# -ge 2 ] || usage; tracker_repo=$2; shift 2 ;;
+    --label) case $cmd in file | checklist-file) ;; *) usage ;; esac
+      [ $# -ge 2 ] || usage; labels=$(jq -c --arg l "$2" '. + [$l]' <<<"$labels"); shift 2 ;;
+    -* | '') usage ;;
+    *[!0-9]*) [ "$cmd" = checklist-file ] || usage
+      case $1 in *[!a-z-]*) usage ;; esac
+      ids+=("$1"); shift ;;
     *) [ "$cmd" = file ] || usage; ids+=("$1"); shift ;;
   esac
 done
 repo=${repo:-.}
 [ "$cmd" != file ] || [ ${#ids[@]} -gt 0 ] || die "name the recommendations to file; nothing is filed otherwise"
-[ "$labels" != '[]' ] || labels='["ready-for-agent"]'
+if [ "$cmd" = checklist-file ] && [ ${#ids[@]} -eq 0 ]; then
+  printf 'ci.sh: name the checklist items to file; nothing is filed otherwise\n' >&2
+  usage
+fi
+if [ "$labels" = '[]' ]; then
+  labels='["ready-for-agent"]'
+  [ "$cmd" != checklist-file ] || labels='["needs-triage"]'
+fi
 [ -d "$repo" ] || die "no such directory: $repo"
+
+if [ "$cmd" = checklist ] || [ "$cmd" = checklist-file ]; then
+  # The checklist is a setup operation of the project's CI provider adapter
+  # (ADR 0007): the provider the project names, github-actions when none.
+  provider=$("$PLUGIN/scripts/config.sh" get ci_gate.provider --file "$repo/.artisan-agent/config.yml" |
+    jq -r '. // "github-actions"') || die "could not read ci_gate.provider from $repo/.artisan-agent/config.yml"
+  cp_=("$PLUGIN/scripts/ci-provider.sh" --provider "$provider")
+  [ "$cmd" = checklist-file ] || exec "${cp_[@]}" checklist "$repo"
+  items=$("${cp_[@]}" checklist-items "$repo") || exit $?
+  for a in "${ids[@]}"; do
+    st=$(jq -r --arg a "$a" '.[] | select(.anchor == $a) | .status' <<<"$items")
+    [ -n "$st" ] || die "no checklist item $a (the items: $(jq -r 'map(.anchor) | join(", ")' <<<"$items")); nothing filed"
+    [ "$st" = missing ] || die "checklist item $a is $st, not missing; nothing filed"
+  done
+  filed='[]'
+  for a in $(printf '%s\n' "${ids[@]}" | awk '!seen[$0]++'); do
+    item=$(jq -c --arg a "$a" '.[] | select(.anchor == $a)' <<<"$items")
+    cmdline=("$PLUGIN/scripts/tracker.sh" new-issue --kind recommendation --project "$repo" --)
+    [ -z "$tracker_repo" ] || cmdline+=(-R "$tracker_repo")
+    cmdline+=(--title "CI checklist: $(jq -r .item <<<"$item")")
+    while IFS= read -r l; do cmdline+=(--label "$l"); done < <(jq -r '.[]' <<<"$labels")
+    cmdline+=(--body-file -)
+    body=$(jq -r --arg p "$provider" '"The CI checklist in `/artisan-agent:ci` (the \($p) adapter) marks this item missing: \(.how).\n\nWhat it is and its trade-off: `${CLAUDE_PLUGIN_ROOT}/references/ci.md#\(.anchor)` in the artisan-agent plugin.\n"' <<<"$item")
+    if ! url=$("${cmdline[@]}" <<<"$body"); then
+      printf '%s\n' "$filed" # what exists in the tracker already
+      die "could not file checklist item $a"
+    fi
+    url=$(printf '%s\n' "$url" | tail -n 1)
+    ticket=$url
+    case $url in */[0-9]*) ticket="#${url##*/}" ;; esac
+    filed=$(jq -c --arg a "$a" --arg t "$ticket" --arg u "$url" '. + [{anchor: $a, ticket: $t, url: $u}]' <<<"$filed")
+  done
+  printf '%s\n' "$filed"
+  exit 0
+fi
 
 if [ "$cmd" = file ]; then
   exec python3 "$SKILL_SCRIPTS/ci_recommend.py" file "$repo" "$PLUGIN/scripts/tracker.sh" "$labels" "$tracker_repo" "${ids[@]}"
