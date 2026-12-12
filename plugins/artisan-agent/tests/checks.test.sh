@@ -98,10 +98,22 @@ test_c_a_worker_skips_the_check_equal_to_the_plans_suite_command_and_runs_the_re
   assert_contains "$(printf '%s' "$out" | jq -r '.not_run[0]')" "./test.sh: not run here (it is the run's suite command"
 }
 
+# #873: with several checks the suite is all of them joined, so each is part of
+# it and none runs in the worker's foreground.
+test_c_a_worker_runs_neither_of_two_checks_the_suite_joins() {
+  setup_with_checks
+  local out= why=
+  why="not run here (it is the run's suite command: the merge gate runs it, and a worker runs it through worker-suite.sh)"
+  out=$(cd "$P" && "$CHECKS" run --worker) || fail "worker run failed: $out"
+  assert_eq "[]" "$(printf '%s' "$out" | jq -c .results)"
+  assert_eq "./test.sh: $why
+./lint.sh: $why" "$(printf '%s' "$out" | jq -r '.not_run[]')"
+}
+
 test_c_a_worker_still_runs_every_check_when_none_is_the_suite() {
   setup_with_checks
   local out=
-  out=$(cd "$P" && "$CHECKS" run --worker)
+  out=$(cd "$P" && "$CHECKS" run --worker --suite ./other)
   assert_eq "./test.sh:true ./lint.sh:true" "$(printf '%s' "$out" | jq -r '[.results[] | "\(.command):\(.passed)"] | join(" ")')"
 }
 
@@ -236,6 +248,16 @@ test_c_a_worker_leaves_ci_only_checks_to_ci_and_says_why() {
   assert_eq '["./ksp-build.sh: runs on CI on the branch (needs: macos, ksp; this machine lacks macos, ksp)","./e2e.sh: runs on CI on the branch (needs: ci; this machine lacks ci)"]' \
     "$(printf '%s' "$out" | jq -c .not_run)"
   assert_eq '["./ksp-build.sh","./e2e.sh"]' "$(printf '%s' "$out" | jq -c .ci_only)"
+}
+
+test_c_a_worker_gives_each_skipped_check_its_own_reason() {
+  mkdir -p p
+  printf '## Checks\n\n- `./unit.sh`: x\n- `./e2e.sh`: x (needs: ci)\n' >p/CODING_STANDARDS.md
+  local out=
+  out=$("$CHECKS" run --worker --dir p --in p) || fail "worker run failed: $out"
+  assert_eq '["./unit.sh: not run here (it is the run'"'"'s suite command: the merge gate runs it, and a worker runs it through worker-suite.sh)","./e2e.sh: runs on CI on the branch (needs: ci; this machine lacks ci)"]' \
+    "$(printf '%s' "$out" | jq -c .not_run)"
+  assert_eq '["./e2e.sh"]' "$(printf '%s' "$out" | jq -c .ci_only)"
 }
 
 test_c_a_lone_check_with_unmet_needs_is_listed_as_ci_only_with_the_reason() {

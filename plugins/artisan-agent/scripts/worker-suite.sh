@@ -51,7 +51,7 @@
 #       ledger, its entry, written by checks.sh record (or ledger: null and
 #       ledger_why without a run folder). Each recorded check runs once at
 #       hand-in: when every check the recorded suite joins already has a
-#       green entry offered for reuse for D's tree (checks.sh run --worker
+#       green entry offered for reuse for D's tree (an earlier run
 #       wrote it), nothing runs again and the record is
 #                    {where: "ledger", ran: true, commit, command, passed,
 #                     counts: {passed: null, failed: null}, summary, ledger: [entries]}

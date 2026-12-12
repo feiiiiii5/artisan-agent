@@ -485,7 +485,7 @@ test_ws_checks_already_ledgered_for_the_commit_are_not_run_again() {
   printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `echo lint ok`: proven to fail on 2026-11-22, breaking: y\n' >"$W/CODING_STANDARDS.md"
   git -C "$W" commit -q -am "two checks"
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
-  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || fail "checks.sh run --worker failed"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --leave-ci >/dev/null) || fail "checks.sh run failed"
   rm -f "$TEST_TMPDIR/ran"
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
@@ -503,7 +503,7 @@ test_ws_a_red_ledgered_check_runs_again_and_a_green_one_does_not() {
   printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `false`: proven to fail on 2026-11-22, breaking: y\n' >"$W/CODING_STANDARDS.md"
   git -C "$W" commit -q -am "two checks, one red"
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
-  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --leave-ci >/dev/null) || true
   rm -f "$TEST_TMPDIR/ran"
   ws_run
   assert_eq 7 "$RC" "$OUT"
@@ -537,7 +537,7 @@ test_ws_a_green_joined_rerun_is_ledgered_under_each_checks_own_command() {
   git -C "$W" commit -q -am "two flaky checks"
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
   touch "$TEST_TMPDIR/flaky"
-  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --leave-ci >/dev/null) || true
   rm "$TEST_TMPDIR/flaky"
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
@@ -555,7 +555,7 @@ test_ws_a_green_joined_rerun_beside_a_reused_check_is_ledgered_under_each_comman
   git -C "$W" commit -q -am "one steady check, two flaky"
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
   touch "$TEST_TMPDIR/flaky"
-  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --leave-ci >/dev/null) || true
   rm "$TEST_TMPDIR/flaky"
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
@@ -592,7 +592,7 @@ test_ws_only_the_checks_missing_from_the_ledger_run_on_the_host() {
   git -C "$W" commit -q -am "two checks"
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
   tree=$(git -C "$W" rev-parse 'HEAD^{tree}')
-  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || fail "checks.sh run --worker failed"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --leave-ci >/dev/null) || fail "checks.sh run failed"
   # the suite's own entry is gone (as when it needs what this machine lacks)
   for f in "$TEST_TMPDIR"/run/ledger/*.json; do jq -e '.command == "./suite.sh"' "$f" >/dev/null && rm "$f"; done
   rm -f "$TEST_TMPDIR/ran"
@@ -613,7 +613,7 @@ test_ws_a_missing_checks_failure_is_not_hidden_by_the_next_checks_semicolon() {
   printf '# Standards\n\n## Checks\n\n- `echo lint ok`: proven to fail on 2026-11-22, breaking: x\n- `false`: proven to fail on 2026-11-22, breaking: y\n- `echo b; true`: proven to fail on 2026-11-22, breaking: z\n' >"$W/CODING_STANDARDS.md"
   git -C "$W" commit -q -am "three checks"
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
-  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || true
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --leave-ci >/dev/null) || true
   for f in "$TEST_TMPDIR"/run/ledger/*.json; do jq -e '.command != "echo lint ok"' "$f" >/dev/null && rm "$f"; done
   ws_run
   assert_eq 7 "$RC" "$OUT"
@@ -694,7 +694,7 @@ test_ws_with_every_check_left_out_nothing_runs() {
 test_ws_a_ledgered_check_is_not_rerun_and_an_unmet_one_is_still_named() {
   needs_project ksp
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
-  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --worker >/dev/null) || fail "worker checks failed"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --leave-ci >/dev/null) || fail "checks.sh run failed"
   rm "$TEST_TMPDIR/ran"
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
