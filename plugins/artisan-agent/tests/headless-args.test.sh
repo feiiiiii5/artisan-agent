@@ -14,7 +14,7 @@ EXEMPT="skills/setup/scripts/project-setup.sh"
 # its backslash continuations) lacks HEADLESS_ARGS.
 bare_launches() {
   find "$PLUGIN_ROOT" -type f -name '*.sh' ! -path '*/tests/*' ! -path '*/.git/*' | while IFS= read -r f; do
-    awk -v f="$f" '
+    awk -v f="$f" ' # portable: a path, no newline
       function flush() { if (cmd != "" && cmd !~ /HEADLESS_ARGS/) print f ":" start; cmd = "" }
       cmd != "" { cmd = cmd " " $0; if ($0 !~ /\\$/) flush(); next }
       /^[[:space:]]*#/ { next }

@@ -370,7 +370,7 @@ gate_allowance_seconds() {
     fi
   fi
   echo "wave.sh: orchestrator deadline +$mins min x $merges merge(s) for the merge gate ($src)" >&2
-  awk -v m="$mins" -v n="$merges" 'BEGIN { printf "%d\n", m * n * 60 }'
+  awk -v m="$mins" -v n="$merges" 'BEGIN { printf "%d\n", m * n * 60 }' # portable: numbers only
 }
 
 # orchestrator_estimate turns: the orchestrator's estimate in dollars when
@@ -936,7 +936,7 @@ $(jq -r .tail <<<"$pre")"
   [ -n "$estimate" ] || estimate=$plan_estimate
   [ -n "$estimate" ] || estimate=$(orchestrator_estimate "$turns") || exit 1
   estimate=$(clamp_estimate "$estimate")
-  minutes=$(awk -v s="$deadline" 'BEGIN { printf "%d", (s / 120 < 1 ? 1 : s / 120) }')
+  minutes=$(awk -v s="$deadline" 'BEGIN { printf "%d", (s / 120 < 1 ? 1 : s / 120) }') # portable: numbers only
 
   # Its name (#189): a later attempt at the same wave says how it came; the
   # attempt before it recorded a hand-off, however this launch was called.
@@ -1008,7 +1008,7 @@ EOF
   [ "$(state_lock_holder "$RUN_DIR")" = "$runner" ] \
     || die "$id started (pid $runner) but did not take the state lock; see $RUN_DIR/workers/$id.$attempt/runner.log"
   awk -v id="$id" -v t="$turns" -v e="$estimate" \
-    'BEGIN { printf "wave.sh: %s has %d turns and an estimate of $%.2f (cap $%.2f)\n", id, t, e, e * 2 }' >&2
+    'BEGIN { printf "wave.sh: %s has %d turns and an estimate of $%.2f (cap $%.2f)\n", id, t, e, e * 2 }' >&2 # portable: a ticket id and numbers
   printf '%s %s %s\n' "$id" "$attempt" "$runner"
   # The step after a launch, from the script itself (#237): a chat holding
   # older skill text still learns it.
@@ -1627,7 +1627,7 @@ EOF
     "$SCRIPT_DIR/state.sh" dispatch "$RUN_DIR" "$t" "$pid"
   else
     "$SCRIPT_DIR/state.sh" dispatch "$RUN_DIR" "$t" "$pid" \
-      "$(awk -v now="$(state_now)" -v m="$minutes" 'BEGIN { printf "%d", now + m * 120 }')"
+      "$(awk -v now="$(state_now)" -v m="$minutes" 'BEGIN { printf "%d", now + m * 120 }')" # portable: numbers only
   fi
   printf '%s\n' "$pid"
 }
@@ -2949,7 +2949,7 @@ quarantine_flaky() {
   while IFS= read -r t; do
     name=$(jq -r '[.where, .name] | map(select(. != null)) | join(" ")' <<<"$t")
     if ! [[ $name =~ $named ]]; then left=$(jq -c --argjson t "$t" '. + [$t]' <<<"$left"); continue; fi
-    n=$(awk -v p="$name #" 'index($0, p) == 1 { s = substr($0, length(p) + 1); sub(/ .*/, "", s); print s; exit }' "$wt/$qf")
+    n=$(awk -v p="$name #" 'index($0, p) == 1 { s = substr($0, length(p) + 1); sub(/ .*/, "", s); print s; exit }' "$wt/$qf") # portable: a single-line name
     [ -z "$n" ] || jq -e --argjson n "$n" 'any(.[]; .number == $n)' <<<"$open" >/dev/null || n=
     [ -n "$n" ] || n=$(jq -r --arg t "Flaky test: $name" 'first(.[] | select(.title == $t) | .number) // empty' <<<"$open")
     body="\`$name\` failed the merge gate for $label on CI run $run ($url) and passed when it was rerun, in run $RUN_ID. It is quarantined in \`$qf\`: it still runs and reports, but can't fail a gate. Make it reliable, then close this ticket and take its quarantine line out."

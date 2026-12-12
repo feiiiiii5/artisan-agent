@@ -305,7 +305,7 @@ integration_worktree() {
 # The estimate passed to run-ticket.sh, which caps the session at twice it.
 clamp_estimate() { # usd
   if [ -n "${ARTISAN_MAX_BUDGET_USD:-}" ]; then
-    awk -v e="$1" -v c="$ARTISAN_MAX_BUDGET_USD" 'BEGIN { h = c / 2; printf "%.2f", (e > h ? h : e) }'
+    awk -v e="$1" -v c="$ARTISAN_MAX_BUDGET_USD" 'BEGIN { h = c / 2; printf "%.2f", (e > h ? h : e) }' # portable: numbers only
   else
     printf '%s\n' "$1"
   fi

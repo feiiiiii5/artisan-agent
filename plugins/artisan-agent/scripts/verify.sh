@@ -361,7 +361,7 @@ cmd_start() {
   # criteria (verifier-deadline.sh), or the fixed 30 minutes without history.
   local dl="" dl_seconds="" dl_source=""
   if [ -n "$minutes" ]; then
-    dl_seconds=$(awk -v m="$minutes" 'BEGIN { s = m * 2 * 60; if (s > int(s)) s = int(s) + 1; print s }')
+    dl_seconds=$(awk -v m="$minutes" 'BEGIN { s = m * 2 * 60; if (s > int(s)) s = int(s) + 1; print s }') # portable: numbers only
     dl_source="the plan's verifier.minutes ($minutes, doubled)"
   else
     minutes=$DEFAULT_MINUTES

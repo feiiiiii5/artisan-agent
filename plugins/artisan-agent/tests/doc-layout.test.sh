@@ -30,7 +30,7 @@ event_log_section() {
 
 # long_lines file: "line number: length" for each line over MAX_LINE characters.
 long_lines() {
-  awk -v max="$MAX_LINE" 'length($0) > max { print FNR ": " length($0) }' "$1"
+  awk -v max="$MAX_LINE" 'length($0) > max { print FNR ": " length($0) }' "$1" # portable: numbers only
 }
 
 test_no_line_in_state_file_md_is_over_the_limit() {
@@ -49,7 +49,7 @@ $hits"
 
 test_the_check_flags_an_overlong_line() {
   local f="$TEST_TMPDIR/long.md" out=
-  awk -v n="$((MAX_LINE + 1))" 'BEGIN { s = ""; for (i = 0; i < n; i++) s = s "x"; print "short"; print s }' >"$f"
+  awk -v n="$((MAX_LINE + 1))" 'BEGIN { s = ""; for (i = 0; i < n; i++) s = s "x"; print "short"; print s }' >"$f" # portable: numbers only
   out=$(long_lines "$f")
   assert_eq "2: $((MAX_LINE + 1))" "$out"
 }

@@ -136,7 +136,7 @@ test_the_scheduled_full_audit_files_a_ticket_when_red() {
   mkdir ci
   cp "$AUDIT" ci/
   workflow=$("$PLUGIN_ROOT/scripts/ci-provider.sh" schedule-check . dependency-audit '17 5 * * 1' 'bash ci/dependency-audit.sh full')
-  step() { awk -v name="- name: $1" 'index($0, name) { on = 1; next } on && /- name:/ { exit }
+  step() { awk -v name="- name: $1" 'index($0, name) { on = 1; next } on && /- name:/ { exit } # portable: a single-line name
     on && body { sub(/^          /, ""); print } on && /run: \|/ { body = 1 }' "$workflow"; }
   bash -e -c "$(step 'Run the check')" 2>/dev/null || status=$?
   assert_eq 1 "$status" "the check step is red"

@@ -186,7 +186,7 @@ cmd_render() {
   # The voice moves go before the signals, with the other things to decide.
   mv="$rd/retro/.voice-moves.md"; cmd_voice_moves "$rd" >"$mv"
   if [ -s "$mv" ]; then
-    awk -v f="$mv" '/^### Signals/ && !d { while ((getline l < f) > 0) print l; print ""; d = 1 } { print }' <<<"$out"
+    awk -v f="$mv" '/^### Signals/ && !d { while ((getline l < f) > 0) print l; print ""; d = 1 } { print }' <<<"$out" # portable: a path, no newline
   else
     printf '%s\n' "$out"
   fi
