@@ -140,6 +140,7 @@ test_v_a_classifier_error_does_not_record_an_error_verdict_or_start_a_second_ver
   assert_eq 1 "$(state_get '.tickets["1"].verifications | length')" "no second verifier"
   assert_eq "null" "$(state_get '.tickets["1"].verifications[0].verdict')" "no error verdict"
   # Its pid never comes: start waits ARTISAN_VERIFIER_UP_SECONDS for it, then gives up (#169).
+  : >"$RUN_DIR/workers/verify-1.1/runner.pid"
   local began=$SECONDS
   if ARTISAN_VERIFIER_UP_SECONDS=1 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null 2>&1; then fail "start launched another verifier over an unclassifiable one"; fi
   [ $((SECONDS - began)) -lt 5 ] || fail "start waited $((SECONDS - began))s for a pid, not the 1s set"
