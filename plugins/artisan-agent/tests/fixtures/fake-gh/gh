@@ -544,6 +544,7 @@ case "${1:-} ${2:-}" in
     n=${3##*/}
     f="$FAKE_GH_DIR/pr-checks-$n"
     [ -s "$f" ] || { echo "no checks reported" >&2; exit 1; }
+    [ "$(head -n 1 "$f")" != ERROR ] || { echo "gh: HTTP 502" >&2; exit 1; }
     head -n 1 "$f"
     # One line per call; the last one stays.
     [ "$(wc -l <"$f")" -le 1 ] || { tail -n +2 "$f" >"$f.tmp" && mv "$f.tmp" "$f"; } ;;

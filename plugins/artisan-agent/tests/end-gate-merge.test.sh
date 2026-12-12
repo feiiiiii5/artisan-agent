@@ -131,3 +131,19 @@ test_a_failed_release_leaves_the_run_open_and_a_rerun_releases_without_merging_a
   assert_eq 1 "$(merges)"
   assert_eq ended "$("$E" status "$RUN_DIR")"
 }
+
+test_an_early_green_reading_does_not_merge_before_the_grace_period_ends() {
+  approved_with --merge
+  checks 1 '[{"name":"quick","bucket":"pass"}]' "$RED"
+  local out=
+  out=$(ARTISAN_CHECK_GRACE_SECONDS=30 "$E" finish "$RUN_DIR" 2>&1) && fail "merged on the first green reading"
+  assert_contains "$out" "macos"
+  assert_eq 0 "$(merges)"
+}
+
+test_checks_that_cannot_be_read_are_not_taken_for_none() {
+  approved_with --merge
+  checks 1 ERROR
+  assert_status 19 "$E" finish "$RUN_DIR" --timeout-minutes 0
+  assert_eq 0 "$(merges)"
+}

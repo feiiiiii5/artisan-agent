@@ -1350,30 +1350,33 @@ stop_merge() { # n url why
 
 # wait_for_checks <n> <url> <deadline>: returns once every check on the PR's
 # head has passed (or was skipped) and no workflow run on that commit is still
-# going, since a job that waits on another has no check yet; sets merge_stack's
+# going, since a job that waits on another has no check yet, and not before the
+# grace period, since a check can register late; sets merge_stack's
 # sha. A failed or cancelled check stops the merge. So does a project with
 # workflows where none reports within the grace period. Still pending at the
 # deadline exits 19: nothing is merged, and finish again waits on.
 wait_for_checks() {
   local n=$1 u=$2 deadline=$3 repo= out= bad= going= waiting=
-  local poll=${ARTISAN_CHECK_POLL_SECONDS:-30} grace=${ARTISAN_CHECK_GRACE_SECONDS:-120} start=$SECONDS
+  local poll=${ARTISAN_CHECK_POLL_SECONDS:-30} grace=${ARTISAN_CHECK_GRACE_SECONDS:-120} start=$SECONDS err="$RUN_DIR/pr-checks.err"
   repo=$(get -r .repo)
   while :; do
     sha=$(gh pr view "${u##*/}" -R "$repo" --json headRefOid -q .headRefOid 2>/dev/null) || sha=
     # Its exit status says pending or failed too, so only the JSON is read.
-    out=$(gh pr checks "${u##*/}" -R "$repo" --json name,bucket 2>/dev/null) || true
-    jq -e 'type == "array"' <<<"$out" >/dev/null 2>&1 || out='[]'
+    out=$(gh pr checks "${u##*/}" -R "$repo" --json name,bucket 2>"$err") || true
+    # Only gh's own "no checks" is an empty list; a call that failed read nothing.
+    if ! jq -e 'type == "array"' <<<"$out" >/dev/null 2>&1; then
+      if grep -q "no checks reported" "$err"; then out='[]'; else out='[]'; sha=; fi
+    fi
     bad=$(jq -r '[.[] | select(.bucket == "fail" or .bucket == "cancel") | .name] | join(", ")' <<<"$out")
     [ -z "$bad" ] || stop_merge "$n" "$u" "checks did not pass: $bad"
     going=
     [ -z "$sha" ] || going=$(gh run list -R "$repo" --commit "$sha" --limit 100 --json status -q '[.[] | select(.status != "completed")] | length' 2>/dev/null) || going=
     waiting=$(jq '[.[] | select(.bucket != "pass" and .bucket != "skipping")] | length' <<<"$out")
-    if [ -n "$sha" ] && [ "$going" = 0 ] && [ "$waiting" -eq 0 ]; then
+    # Not before the grace period: a check can register after another passed.
+    if [ -n "$sha" ] && [ "$going" = 0 ] && [ "$waiting" -eq 0 ] && [ $((SECONDS - start)) -ge "$grace" ]; then
       [ "$(jq length <<<"$out")" -eq 0 ] || return 0
-      if [ $((SECONDS - start)) -ge "$grace" ]; then
-        compgen -G "$MAIN/.github/workflows/*.y*ml" >/dev/null || return 0
-        stop_merge "$n" "$u" "no check was reported on it, though the project has workflows"
-      fi
+      compgen -G "$MAIN/.github/workflows/*.y*ml" >/dev/null || return 0
+      stop_merge "$n" "$u" "no check was reported on it, though the project has workflows (when none is expected, merge it by hand and run finish again)"
     fi
     if [ "$SECONDS" -ge "$deadline" ]; then
       echo "end-gate.sh: PR $n ($u): checks are still running; nothing more is merged. Run end-gate.sh finish again to wait on" >&2
