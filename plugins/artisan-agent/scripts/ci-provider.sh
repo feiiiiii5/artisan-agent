@@ -88,7 +88,15 @@
 #   gate-jobs DIR WORKFLOW     the gate workflow's jobs, as JSON [{id, name (when it has one), blocks
 #                              (a red one fails the run), runs: [each shell
 #                              script it runs]}]; exit 1 when it can't be read
-#   checklist DIR              the CI checklist's table (references/ci.md)
+#   checklist DIR              the CI checklist's table (references/ci.md):
+#                              one row per item, marked present, missing or
+#                              n/a, with a one-line how-to and its reference
+#                              entry. Reads only
+#   checklist-items DIR        the same items as JSON, [{item, anchor (its
+#                              entry in references/ci.md), status, how}];
+#                              /artisan-agent:ci shows the table and files
+#                              the missing items the Artisan names as
+#                              tickets (ci.sh checklist-file). Reads only
 #
 # Setup operations for changes outside the repo (#558), called by
 # project-setup.sh outside. Reads print JSON; a write runs only on the
