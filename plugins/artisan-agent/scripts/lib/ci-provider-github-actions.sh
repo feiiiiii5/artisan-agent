@@ -531,15 +531,19 @@ op_secrets() {
     jq -Rnc --arg r "$2" '[inputs | {name: ., command: "gh secret set \(.) --repo \($r)"}]'
 }
 
-# runner-flags DIR [SLUG]: each workflow job breaking a runner rule, [{file,
-# job, rule, why}] (ga-runner-flags.py). With SLUG, a deploy job's environment
-# with no protection rules is flagged deploy-environment-unprotected.
+# runner-flags DIR [SLUG [RULES]]: each workflow job breaking a runner rule,
+# [{file, job, rule, why}] (ga-runner-flags.py). With SLUG, a deploy job's
+# environment with no protection rules is flagged
+# deploy-environment-unprotected. RULES is a standards file whose ## Runner
+# rules names pool labels and the runner picker.
 op_runner_flags() {
-  local f="" args=() raw="" env="" n="" c=0
+  local f="" args=() raw="" env="" n="" c=0 first=0
+  [ -z "${3:-}" ] || args+=("--rules=$3")
+  first=${#args[@]}
   for f in "$1"/.github/workflows/*.yml "$1"/.github/workflows/*.yaml; do
     [ -f "$f" ] && args+=("$f=.github/workflows/${f##*/}")
   done
-  [ ${#args[@]} -gt 0 ] || { echo '[]'; return 0; }
+  [ ${#args[@]} -gt "$first" ] || { echo '[]'; return 0; }
   raw=$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/ga-runner-flags.py" "${args[@]}") || return 1
   local out=""
   out=$(jq -c '[.[] | select(.rule != "deploy-environment")]' <<<"$raw")
