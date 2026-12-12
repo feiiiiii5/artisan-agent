@@ -20,9 +20,10 @@
 # where <test> is the name as the command writes it, and the ticket is
 # #123 or ABC-123. A Playwright name matches in any of its forms (#820): with
 # or without "[project] › ", a :line or :line:column after the file, and
-# " › " or a space between file and title. An entry of 200 bytes or more
-# ending "..." (the merge gate cuts a long name) matches a name it begins. An entry is live up to and including its date. Blank lines
-# and # comments are skipped.
+# " › " or a space between file and title, so one entry covers every project.
+# An entry of 200 bytes or more ending "..." (the merge gate cuts a long name)
+# matches a name it begins. An entry is live up to and including its date.
+# Blank lines and # comments are skipped.
 #
 # Exit status: 0 passes; 1 an expired or unreadable entry, or a failure that
 # isn't quarantined; 2 usage. run keeps the status of a command that failed
@@ -41,20 +42,23 @@ function canon(s,   i, r, f) {
   sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s)
   if (substr(s, 1, 1) == "[" && (i = index(s, "] › ")) > 0) {
     r = substr(s, i + length("] › "))
-    if (r ~ spec) s = r
+    if (r ~ file_re) s = r
   }
-  if (!match(s, spec)) return s
+  if (!match(s, file_re)) return s
   f = substr(s, 1, RLENGTH); r = substr(s, RLENGTH + 1)
   sub(/( › | )$/, "", f); sub(/(:[0-9]+)+$/, "", f)
   return f " " r
 }
-function matches(entry, written,   e) {
+function matches(entry, written,   e, p) {
   e = canon(entry)
   if (e == canon(written)) return 1
   if (length(entry) < 200 || substr(entry, length(entry) - 2) != "...") return 0
-  return index(canon(written), substr(e, 1, length(e) - 3)) == 1
+  p = substr(e, 1, length(e) - 3)
+  # A cut inside a character leaves U+FFFD behind.
+  while (sub(/\357\277\275$/, "", p)) continue
+  return index(canon(written), p) == 1
 }
-BEGIN { spec = "^[^ ]+[.][cm]?[jt]sx?(:[0-9]+(:[0-9]+)?)?( › | )" }
+BEGIN { file_re = "^[^ ]+[.][cm]?[jt]sx?(:[0-9]+(:[0-9]+)?)?( › | )" }
 '
 
 # read_list: fill live (name<TAB>ticket lines) and set bad=1 for each entry

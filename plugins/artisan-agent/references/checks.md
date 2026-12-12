@@ -126,7 +126,7 @@ The plugin ships checks a project copies into its own repo from `${CLAUDE_PLUGIN
 **Coverage ratchet** (`coverage-ratchet.sh`): the floor is committed in `.artisan-agent/coverage-floor`. An existing repo's starts at its measured coverage, rounded down, and a new repo's at the team floor (`init`). Only the Artisan raises it. A tool with a threshold flag gets the floor through that flag (`coverage-ratchet.sh floor`). A tool without one (kcov, Unity) gets `check --report <file>` as a comparison step after it. Prove it by deleting a test.
 
 **Quarantine** (`quarantine-check.sh`): `quarantine.txt` lists known-flaky tests, one per line as `<test> <owner ticket> expires <YYYY-MM-DD> <why>`. `run -- <test command>` runs the tests, and a quarantined one can't fail it. An expired entry fails it. The command writes each failed test's name to `$QUARANTINE_FAILED`.
-A Playwright name matches in any of its forms, so the line the merge gate writes from a CI log excuses the test whatever its `[project]`, line, column or separator after the file (#820).
+A Playwright name matches in any of its forms, so the line the merge gate writes from a CI log excuses the test whatever its `[project]`, line, column or separator after the file, so one entry covers the test in every project (#820).
 `check --names <file>` also fails on an entry that matches none of the names in the file, which holds every name the command can write (`playwright test --list` output will do).
 
 ## Dependency audit (#557)

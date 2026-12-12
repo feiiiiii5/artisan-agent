@@ -128,3 +128,13 @@ test_check_with_the_commands_names_reports_an_entry_that_matches_none() {
   assert_status 2 "$CHECK" check --names nowhere.txt
   assert_status 2 "$CHECK" check --names
 }
+
+# The cut can fall inside a character, which reaches the list as U+FFFD.
+test_an_entry_cut_inside_a_character_excuses_the_full_name() {
+  local head=
+  suite
+  head=$(printf 'x%.0s' {1..196})
+  echo "a.spec.ts:1 $head"$'\xef\xbf\xbd'"... #12 expires 2026-07-01 flaky" >quarantine.txt
+  assert_status 0 "$CHECK" run -- bash suite.sh "a.spec.ts:1 $head › loads a save"
+  assert_status 1 "$CHECK" run -- bash suite.sh "a.spec.ts:1 y$head › loads a save"
+}
