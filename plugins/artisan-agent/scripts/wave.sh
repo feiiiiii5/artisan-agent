@@ -1406,8 +1406,10 @@ cmd_dispatch() {
   if [ -n "$prev" ] && [ -d "$prev" ]; then
     # A retry continues the same branch in a fresh worktree; the old one must be clean.
     if { [ "$not_completed" = true ] || [ "$lost" = true ]; } && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
+      local wip_why="ended without a completion line"
+      [ "$lost" = false ] || wip_why="was lost and requeued"
       if git -C "$prev" add -A >/dev/null 2>&1 \
-        && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t $([ "$lost" = true ] && echo "was lost and requeued, not ")ended without a completion line (automatic)" >/dev/null 2>&1; then
+        && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t $wip_why (automatic)" >/dev/null 2>&1; then
         apply 'event({event: "wip-commit", ticket: $t, attempt: ($n - 1), automatic: true,
                       commit: $c}; $now)' --arg t "$t" --argjson n "$n" --arg c "$(git -C "$prev" rev-parse HEAD)"
       else
