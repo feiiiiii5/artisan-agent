@@ -479,7 +479,7 @@ EOF
   tmp=$(mktemp "${TMPDIR:-/tmp}/checks.XXXXXX")
   local todo=()
   for cmd in ${run[@]+"${run[@]}"}; do
-    # Before the suite match: a lone check is the suite command too, and the
+    # Before the suite match: a CI-only check is part of the suite too, and the
     # reason it can't run here is what the reader needs.
     local where=""
     where=$(printf '%s' "$ci" | jq -r --arg c "$cmd" '.[] | select(.command == $c) | "needs: \(.needs | join(", ")); this machine lacks \(.missing | join(", "))"')

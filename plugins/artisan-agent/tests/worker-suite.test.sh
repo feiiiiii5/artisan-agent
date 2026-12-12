@@ -694,7 +694,7 @@ test_ws_with_every_check_left_out_nothing_runs() {
 test_ws_a_ledgered_check_is_not_rerun_and_an_unmet_one_is_still_named() {
   needs_project ksp
   export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
-  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --leave-ci >/dev/null) || fail "worker checks failed"
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --leave-ci >/dev/null) || fail "checks.sh run failed"
   rm "$TEST_TMPDIR/ran"
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
