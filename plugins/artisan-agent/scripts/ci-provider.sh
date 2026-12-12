@@ -111,8 +111,10 @@
 #                              runs it
 #   secrets DIR SLUG           the secrets the workflows read, [{name,
 #                              command}]; no value is read
-#   runner-flags DIR [SLUG]    jobs breaking a runner rule, [{file, job, rule,
-#                              why}]: fork-prs-on-self-hosted,
+#   runner-flags DIR [SLUG [RULES]]
+#                              jobs breaking a runner rule, [{file, job, rule,
+#                              why}] (RULES: a standards file whose ## Runner
+#                              rules names pools): fork-prs-on-self-hosted,
 #                              deploy-on-self-hosted,
 #                              deploy-without-environment, and with SLUG
 #                              deploy-environment-unprotected

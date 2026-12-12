@@ -60,6 +60,7 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
+. "$ROOT/scripts/lib/config-lib.sh"   # the Agent standards repo's cached clone
 GUARD=$ROOT/guard
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 HOME_DIR=${ARTISAN_INDIVIDUAL_HOME:-$CFG/artisan-agent}
@@ -1241,8 +1242,27 @@ cmd_finish() {
 
 provider_op() { "$ROOT/scripts/ci-provider.sh" --provider "$OUT_PROVIDER" "$@"; }
 
+# team_standards repo answers: the CODING_STANDARDS.md of the team's Agent
+# standards repo (the answers' team_repo, else the config's), whose
+# ## Runner rules the runner check reads (#819). Empty with no such repo or
+# file; a repo that can't be read is said on stderr, never passed over.
+team_standards() {
+  local std= dir= cfg=$1/.artisan-agent/config.yml
+  std=$(jq -r '.team_repo // ""' "$2")
+  if [ -z "$std" ] && [ -f "$cfg" ]; then
+    std=$("$ROOT/scripts/config.sh" get agent_standards_repo --file "$cfg" | jq -r '. // ""')
+  fi
+  [ -n "$std" ] || return 0
+  dir=$(standards_dir "$std")
+  if ! standards_clone "$std" || ! GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch -q origin 2>/dev/null; then
+    echo "project-setup.sh: could not read $std's runner rules; only runs-on: self-hosted is checked" >&2
+    return 0
+  fi
+  git -C "$dir" show origin/main:CODING_STANDARDS.md 2>/dev/null || true
+}
+
 outside_plan() { # repo answers -> the plan JSON
-  local repo=$1 answers=$2 org= vis= approvals= wf= slug= state=ok owner= settings=null ruleset=null checks='[]' transfer=null secrets='[]' flags= cfg=
+  local repo=$1 answers=$2 org= vis= approvals= wf= slug= state=ok owner= settings=null ruleset=null checks='[]' transfer=null secrets='[]' flags= cfg= rules=
   org=$(jq -r '.team_org // ""' "$answers")
   vis=$(jq -r '.team_defaults.visibility // "private"' "$answers")
   approvals=$(jq -r '.team_defaults.required_approvals // 0' "$answers")
@@ -1269,7 +1289,10 @@ outside_plan() { # repo answers -> the plan JSON
     [ -z "$org" ] || slug=$org/$(basename "$(cd "$repo" && pwd)")
     secrets=$(provider_op secrets "$repo" "${slug:-OWNER/NAME}")
   fi
-  flags=$(provider_op runner-flags "$repo" ${slug:+"$slug"}) || die "could not read the workflows' runners"
+  rules=$(mktemp)
+  team_standards "$repo" "$answers" >"$rules"
+  flags=$(provider_op runner-flags "$repo" "$slug" "$rules") || die "could not read the workflows' runners"
+  rm -f "$rules"
   jq -nc --arg state "$state" --arg slug "$slug" --arg vis "$vis" --argjson approvals "$approvals" \
     --argjson checks "$checks" --argjson settings "$settings" --argjson ruleset "$ruleset" \
     --argjson transfer "$transfer" --argjson secrets "$secrets" --argjson flags "$flags" '

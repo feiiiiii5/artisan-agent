@@ -206,3 +206,109 @@ EOF
   echo '{"protection_rules":[{"type":"required_reviewers"}]}' >"$G/env-production.json"
   assert_eq '[]' "$(show | jq -c '[.flags[] | select(.job == "deploy-prod")]')"
 }
+
+# --- runner pools and the runner picker named in ## Runner rules (#819) ---
+
+# A team Agent standards repo team-org/std: the starter as machine setup writes
+# it, with the given lines added to the end of its ## Runner rules.
+team_rules() { # [rule line...]
+  export ARTISAN_TEAM_CACHE="$TEST_TMPDIR/team-cache" ARTISAN_TEAM_URL_BASE="$TEST_TMPDIR/origins/"
+  local std="$TEST_TMPDIR/origins/team-org/std"
+  git init -q -b main "$std"
+  (HERE="$PLUGIN_ROOT/skills/setup/scripts"
+   eval "$(sed -n '/^standards_starter()/,/^}/p' "$HERE/machine-setup.sh")"
+   standards_starter "$std")
+  [ $# -eq 0 ] || printf '%s\n' "$@" >>"$std/CODING_STANDARDS.md"
+  git -C "$std" add -A && git -C "$std" -c user.name=t -c user.email=t@t commit -q -m starter
+  answers '{"team_org":"team-org","ci_gate_workflow":"ci.yml","team_repo":"team-org/std"}'
+}
+
+pool_workflow() {
+  cat >"$P/.github/workflows/deploy.yml" <<'EOF'
+on:
+  pull_request:
+  push:
+jobs:
+  pick:
+    uses: watsonsoft/ci-shared/.github/workflows/runner-picker.yml@v1
+  final:
+    needs: pick
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.f.outputs.runner }}
+    steps:
+      - id: f
+        env:
+          PICKED: ${{ needs.pick.outputs.runner }}
+        run: echo "runner=$PICKED" >>"$GITHUB_OUTPUT"
+  test:
+    needs: pick
+    runs-on: ${{ fromJSON(needs.pick.outputs.runner) }}
+    steps:
+      - run: make test
+  e2e:
+    needs: final
+    runs-on: ${{ fromJSON(needs.final.outputs.runner) }}
+    steps:
+      - run: make e2e
+  deploy:
+    needs: pick
+    environment: production
+    runs-on: ${{ fromJSON(needs.pick.outputs.fallback) }}
+    steps:
+      - run: ./deploy.sh
+  deploy-home:
+    environment: production
+    runs-on: Home-WSL
+    steps:
+      - run: ./deploy.sh
+  deploy-list:
+    environment: production
+    runs-on:
+      - linux
+      - home-wsl
+    steps:
+      - run: ./deploy.sh
+  other:
+    environment: production
+    runs-on: home-wsl-arm # never home-wsl
+    steps:
+      - run: ./deploy.sh
+EOF
+  echo '{"protection_rules":[{"type":"required_reviewers"}]}' >"$G/env-production.json"
+}
+
+pool_flags() { jq -c '[.flags[] | select(.file == ".github/workflows/deploy.yml") | "\(.job) \(.rule)"] | sort' <<<"$out"; }
+
+test_jobs_on_a_pool_label_or_the_runner_picker_named_in_the_runner_rules_are_flagged() {
+  seed; pool_workflow
+  team_rules '- Pool label: `home-wsl`' '- Runner picker: `watsonsoft/ci-shared/.github/workflows/runner-picker.yml`'
+  out=$(show)
+  assert_eq '["deploy-home deploy-on-self-hosted","deploy-home fork-prs-on-self-hosted","deploy-list deploy-on-self-hosted","deploy-list fork-prs-on-self-hosted","e2e fork-prs-on-self-hosted","test fork-prs-on-self-hosted"]' "$(pool_flags)"
+}
+
+test_the_starters_runner_rules_alone_name_no_pool() {
+  seed; pool_workflow
+  team_rules
+  out=$(show)
+  assert_eq '[]' "$(pool_flags)"
+}
+
+test_the_runner_rules_are_read_from_the_repo_the_config_names() {
+  seed; pool_workflow
+  team_rules '- Pool labels: home-wsl, gpu-box'
+  answers '{"team_org":"team-org","ci_gate_workflow":"ci.yml"}'
+  mkdir -p "$P/.artisan-agent"
+  echo 'agent_standards_repo: team-org/std' >"$P/.artisan-agent/config.yml"
+  out=$(show)
+  assert_contains "$(pool_flags)" 'deploy-home deploy-on-self-hosted'
+}
+
+test_unreadable_runner_rules_are_reported() {
+  seed; pool_workflow
+  export ARTISAN_TEAM_CACHE="$TEST_TMPDIR/team-cache" ARTISAN_TEAM_URL_BASE="$TEST_TMPDIR/nowhere/"
+  answers '{"team_org":"team-org","ci_gate_workflow":"ci.yml","team_repo":"team-org/std"}'
+  out=$(show 2>"$TEST_TMPDIR/err")
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "could not read team-org/std's runner rules"
+  assert_eq '[]' "$(pool_flags)"
+}
