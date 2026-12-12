@@ -137,6 +137,8 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/headless-lib.sh"   # headless_args: never a permission prompt (#187)
 # shellcheck source=lib/adr-lib.sh
 . "$SCRIPT_DIR/lib/adr-lib.sh"   # governing_adrs: the ADRs the verifier judges against (#613)
+# shellcheck source=lib/process-skills.sh
+. "$SCRIPT_DIR/lib/process-skills.sh"   # PROCESS_SKILLS: the calls the process check requires (#453)
 state_require_jq
 
 DEFAULT_MODEL=claude-sonnet-5-5
@@ -661,7 +663,7 @@ CONTRACT_FILTER='
          elif $rec == "" then "the record names no plugin version (the run'"'"'s is \($run))"
          elif $rec != $run then "the record names plugin version \($rec), the run'"'"'s is \($run)"
          else empty end),
-        (["mattpocock-skills:tdd", "mattpocock-skills:code-review"][] | select(. as $n | $sk | index($n) | not)
+        (($required_skills | split(" "))[] | select(. as $n | $sk | index($n) | not)
           | "the record shows no \(.) invocation (skills: \($sk | if length == 0 then "none" else join(", ") end))") ] end;
   # What the verifier saw differ between a built screenshot and its design
   # screenshot (#333): never a verdict; unsure, and the Human check decides.
@@ -947,7 +949,7 @@ cmd_judge() {
   contract="$RUN_DIR/verify/$t.$n.evidence.json"
   jq -n --arg t "$t" --argjson n "$n" --argjson v "$v" --arg commit "$commit" --arg base "$base" \
     --arg shortstat "$shortstat" --arg files "$files" --argjson now "$(state_now)" \
-    --arg model "$vmodel" \
+    --arg model "$vmodel" --arg required_skills "$PROCESS_SKILLS" \
     --slurpfile st "$FILE" --slurpfile verdict "$verdict" \
     --argjson acc "$acc" --argjson record "$record_json" --argjson checks "$cres" --argjson integ "$integ" --argjson risk "$risk" \
     '$st[0] | ($verdict[0]) as $verdict | '"$CONTRACT_FILTER" >"$contract" \

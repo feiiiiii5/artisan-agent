@@ -123,7 +123,7 @@ test_settings_json_escapes_the_hook_command() {
 test_every_hook_command_runs_when_the_plugin_path_has_a_space() {
   local root="$TEST_TMPDIR/plug in" cmds= c= out= n=0 f=
   mkdir -p "$root/guard" "$root/scripts"
-  for f in guard/block-replaced.sh guard/protect.sh scripts/compact-hook.sh; do
+  for f in guard/block-replaced.sh guard/protect.sh scripts/compact-hook.sh scripts/process-check-hook.sh; do
     printf '#!/bin/sh\necho "ran $0 $*"\n' > "$root/$f"
     chmod +x "$root/$f"
   done
@@ -135,7 +135,7 @@ test_every_hook_command_runs_when_the_plugin_path_has_a_space() {
   done <<EOT
 $cmds
 EOT
-  assert_eq 6 "$n"
+  assert_eq 7 "$n"
 }
 
 test_missing_empty_or_incomplete_list_fails_loudly() {
