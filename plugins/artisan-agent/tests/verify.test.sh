@@ -1226,7 +1226,8 @@ test_v_a_high_risk_change_runs_the_suite_once_for_the_tree_on_a_local_gate() { #
 # A high-risk ticket on a local gate with two recorded checks, whose suite is
 # the two joined (#851): each counts its calls; $TEST_TMPDIR/red fails the
 # second.
-two_check_high_risk_ticket() {
+two_check_high_risk_ticket() { # [suite]
+  local suite="${1:-}"
   setup_wave
   record_checks
   printf -- '- `echo lint >>%s/lint-calls.txt`: proven to fail on 2026-11-01, breaking: made it fail\n' \
@@ -1237,7 +1238,7 @@ two_check_high_risk_ticket() {
   returned_ticket
   # The run's suite is the recorded checks joined, as plan.sh takes it.
   "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = $c' \
-    --arg c "$("$SCRIPTS/checks.sh" suite --file "$PROJECT/CODING_STANDARDS.md")" >/dev/null
+    --arg c "${suite:-$("$SCRIPTS/checks.sh" suite --file "$PROJECT/CODING_STANDARDS.md")}" >/dev/null
   "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
   assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "--suite-in-checks"
 }
@@ -1261,6 +1262,15 @@ test_v_a_red_check_in_a_high_risk_suite_of_two_fails_it_by_name() { # #851
     "$(state_get '.tickets["1"].evidence.risk | [.ran, .exit_code, .passed, .failed] | map(tostring) | join("|")')"
   assert_contains "$(state_get '.tickets["1"].evidence.acceptance[0].evidence.why')" \
     'full suite failed: `sh check.sh` exited 1'
+}
+
+test_v_a_high_risk_suite_that_is_one_of_several_checks_runs_once_and_takes_its_outcome() { # #851
+  two_check_high_risk_ticket 'sh check.sh'
+  judge_verifier 1
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  assert_eq 1 "$(wc -l <"$TEST_TMPDIR/suite-calls.txt" | tr -d ' ')"
+  assert_eq 'high|suite|sh check.sh|0|true' \
+    "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .exit_code, .passed] | map(tostring) | join("|")')"
 }
 
 test_v_a_high_risk_suite_that_the_checks_never_ran_is_not_taken_as_passed() { # #851
