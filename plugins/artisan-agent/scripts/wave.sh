@@ -309,6 +309,8 @@ PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 . "$SCRIPT_DIR/lib/adr-lib.sh"   # governing_adrs: the ADRs the worker brief names (#613)
 # shellcheck source=lib/miss-lib.sh
 . "$SCRIPT_DIR/lib/miss-lib.sh"   # find_miss: a red base after selection merges is a miss (#844)
+# shellcheck source=lib/process-skills.sh
+. "$SCRIPT_DIR/lib/process-skills.sh"   # PROCESS_SKILLS: the worker brief names each (#834)
 state_require_jq
 
 DEFAULT_ORCHESTRATOR_MODEL=claude-sonnet-5-5
@@ -1506,6 +1508,9 @@ You are the worker for ticket $t, attempt $n, in run $RUN_ID.
 - The one merge you make: before hand-in, merge the current integration branch ($([ "$urgent" = true ] && main_branch || echo "$ib")) into your branch if it moved since your base, then rerun your covering tests, guard tests and checks on the result; name the integration commit you merged in the record's integration_merge (null when it had not moved).
 - Dependencies (such as node_modules) are installed by the project's worktree_setup before you start. If a tool is "not found" or a module is missing, that is a setup failure, not a code failure: say so in your notes and don't change the code to work around it.
 EOF
+  # Every skill call the process check requires, from the list verify.sh reads (#834).
+  printf -- '- Call each of these through the Skill tool, and list each in your record'"'"'s skills; the verifier fails an attempt that lacks one (mattpocock-skills:tdd before your first test):\n' >>"$prompt"
+  printf '  - %s\n' $PROCESS_SKILLS >>"$prompt"
   # The checks this machine leaves to CI on the branch (a need it lacks, #542):
   # the brief names each and requires worker-ci.sh for them (#476).
   local ci_checks=
