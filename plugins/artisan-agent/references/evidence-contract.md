@@ -85,7 +85,9 @@ Where test selection is in effect (`test_selection` on or shadow, with a `select
 | Check | Passes when | A failure says |
 |---|---|---|
 | Plugin version | the record's `plugin_version` equals the plugin version of the wave the ticket ran in (`waves[].plugin_version` in the state file; the latest wave when the ticket records none) | `the record names plugin version <worker's>, the run's is <run's>`, or `the record names no plugin version (the run's is <run's>)`. A run with no wave recorded has no version to compare, so the check is skipped |
-| Skills ran | the record's `skills` lists both `mattpocock-skills:tdd` and `mattpocock-skills:code-review` (Claude Code's built-in `code-review` doesn't count) | `the record shows no <skill> invocation (skills: …)` |
+| Skills ran | the record's `skills` lists both `mattpocock-skills:tdd` and `mattpocock-skills:code-review` (Claude Code's built-in `code-review` doesn't count); the list is `scripts/lib/process-skills.sh` | `the record shows no <skill> invocation (skills: …)` |
+
+The worker hears of these before it hands in (#834). Its brief names each required skill, and a `git commit` it makes before calling `mattpocock-skills:tdd` is answered by `scripts/process-check-hook.sh`, a `PostToolUse` hook that advises and never blocks.
 
 Whether tests were written red-first is not checked, and no other skill is. A hands-on ticket (the Artisan's own work, with a record `human.sh` writes) has no process checks.
 
