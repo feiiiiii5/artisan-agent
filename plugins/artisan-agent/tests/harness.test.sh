@@ -221,7 +221,8 @@ test_no_fake_claude_stray_outlives_a_test_that_leaves_one() {
 
 # Only the two fast tests get injected seconds (#856): under load their real
 # time can pass the 1s test's. That one stays measured, and a sleep of 1s never
-# measures under 1, so it sorts first on any machine. c over b is not name order.
+# measures under 1 (0.9 allows for the clock's rounding), so it sorts first.
+# c over b is not name order.
 write_fast_secs() {
   printf 'sample: test_b_fast 0.25\nsample: test_c_fails_fast 0.50\n' >"$TEST_TMPDIR/secs"
 }
@@ -234,7 +235,7 @@ assert_slow_first_order() {
   assert_eq "sample: test_a_slow
 sample: test_c_fails_fast
 sample: test_b_fast" "$(awk '{ print $2, $3 }' <<<"$times")" "slowest first: $1"
-  awk 'NR == 1 { exit !($1 >= 1) }' <<<"$times" || fail "the 1s test's seconds are under 1: $times"
+  awk 'NR == 1 { exit !($1 >= 0.9) }' <<<"$times" || fail "the 1s test's seconds are under 0.9: $times"
 }
 
 test_tests_times_prints_each_tests_seconds_after_the_summary_slowest_first() {
