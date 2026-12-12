@@ -276,30 +276,31 @@ def after_merge_criterion(text):
 # A measured criterion (#815): a time limit, a repeat count or a load
 # condition. It is met only by measuring, so it names the command that proves
 # it, in backticks; the worker records that command's output as its evidence.
-_NUM = r"(\d+(\.\d+)?|an?|one|two|three|four|five|ten|twenty|thirty|sixty|half\s+a)"
-_UNIT = r"(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hours?)\b(?!\s+(ago|old))"
+_NUM = r"(\d+(\.\d+)?|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|sixty)"
+_UNIT = r"(ms|milliseconds?|s|secs?|seconds?|mins?|minutes?|h|hours?)\b(?!\s+(ago|old))"
 _TIMES = r"(\d+|two|three|four|five|ten|twenty|fifty|a\s+hundred)"
 MEASURES = [
     ("a time limit", re.compile(r"(\b(under|within|less\s+than|faster\s+than|at\s+most|no\s+(more|longer|slower)\s+than)"
-                                r"|<=?|\u2264)\s*" + _NUM + r"[\s-]*" + _UNIT, re.I)),
+                                r"|<=?|\u2264)\s*" + _NUM + r"[\s-]*" + _UNIT
+                                + r"|\b" + _NUM + r"[\s-]*" + _UNIT + r"\s+or\s+(less|faster|fewer)\b", re.I)),
     ("a repeat count", re.compile(r"\b" + _TIMES + r"\s+(times|runs|passes)\s+(in\s+a\s+row|running|consecutively)\b"
                                   r"|\b" + _TIMES + r"\s+consecutive\s+(times|runs|passes)\b"
                                   r"|\b(passes|succeeds|green)\s+" + _TIMES + r"\s+times\b", re.I)),
     ("a load condition", re.compile(r"\bunder\s+(heavy\s+|full\s+)?load\b|\bloaded\s+(machine|host|box)\b"
-                                    r"|\b(other|concurrent|parallel)\s+(test\s+)?(suites?|builds?)\s+(are\s+|is\s+)?running\b", re.I)),
+                                    r"|\b(other|another|concurrent|parallel)\s+(test\s+)?(suites?|builds?)\s+((are\s+|is\s+)?running|runs?)\b", re.I)),
 ]
 CODE = re.compile(r"`([^`]+)`")
 
 
-def proof_command(text):
-    """The command a criterion names, or None: the first backticked span that
-    is a program with arguments, or a script. A lone flag (`-j 8`) or name is
-    not one."""
+def proof_commands(text):
+    """The commands a criterion names: each backticked span that is a program
+    with arguments, or a script. A lone flag (`-j 8`) or name is not one."""
+    out = []
     for span in CODE.findall(str(text)):
         words = span.split()
         if words and not words[0].startswith("-") and (len(words) > 1 or words[0].startswith("./") or SCRIPT.search(words[0])):
-            return span.strip()
-    return None
+            out.append(span.strip())
+    return out
 
 
 def measured_criterion(text):
@@ -313,7 +314,7 @@ def measured_criterion(text):
 
 def unproven_lines(lines):
     return [m.group(1) for m in map(BOX.match, lines)
-            if m and measured_criterion(m.group(1)) and not proof_command(m.group(1))]
+            if m and measured_criterion(m.group(1)) and not proof_commands(m.group(1))]
 
 
 def merge_gate_lines(lines):
@@ -492,15 +493,16 @@ def proof(acc, record):
     claims = entries(record)
     for i, a in enumerate(acc):
         c = a["criterion"]
-        command = proof_command(c) if measured_criterion(c) else None
-        if not command or a.get("human") or a.get("gate"):
+        commands = proof_commands(c) if measured_criterion(c) else []
+        if not commands or a.get("human") or a.get("gate"):
             continue
         w = find(claims, c)
         if w is None and len(claims) == len(acc):
             w = claims[i]
         ran = (w or {}).get("evidence")
         ran = ran.get("checks") if isinstance(ran, dict) else None
-        ran = [k for k in ran if isinstance(k, dict) and squeezed(command) in squeezed(k.get("command", ""))
+        ran = [k for k in ran if isinstance(k, dict)
+               and any(squeezed(n) in squeezed(k.get("command", "")) for n in commands)
                and str(k.get("result") or "").strip()] if isinstance(ran, list) else []
         ev = dict(a["evidence"] if isinstance(a.get("evidence"), dict) else {})
         if ran:
@@ -508,7 +510,9 @@ def proof(acc, record):
             ev["checks"] = have + [k for k in ran if k not in have]
         else:
             a["met"] = False
-            ev["why"] = "the worker's record holds no output of `%s`, the proof command the criterion names" % command
+            why = "the worker's record holds no output of %s, the proof command the criterion names" % (
+                " or ".join("`%s`" % n for n in commands))
+            ev["why"] = "; ".join([str(ev["why"]), why] if ev.get("why") else [why])
         a["evidence"] = ev
     return acc
 

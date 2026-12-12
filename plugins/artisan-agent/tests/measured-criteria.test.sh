@@ -41,12 +41,13 @@ test_mc_what_counts_as_measured() {
   local c=
   for c in "It runs in under a second" "A sweep takes less than 5 seconds" "The check finishes within 2 minutes" \
     "It passes 10 times in a row" 'It passes 10 times in a row in the full `-j 8` suite with two other suites running' \
-    "The test stays green under load"; do
+    "The test stays green under load" "It finishes in under six minutes" "It finishes in under half an hour" \
+    "A sweep takes 30 seconds or less" "It passes while another suite runs"; do
     printf -- '- [ ] %s\n' "$c" >b.md
     assert_eq 1 "$(python3 -I "$CRITERIA_PY" unproven <b.md | jq length)" "$c"
   done
   for c in "A failed upload retries three times" "A file changed less than 5 minutes ago is kept" \
-    "The command times out after 30 seconds" 'It passes 3 times in a row: `tests/run.sh tests/a.test.sh`' \
+    "The command times out after 30 seconds" "The arm keeps under 2 m of clearance" 'It passes 3 times in a row: `tests/run.sh tests/a.test.sh`' \
     'It runs in under a second (`./bench.sh`)'; do
     printf -- '- [ ] %s\n' "$c" >b.md
     assert_eq 0 "$(python3 -I "$CRITERIA_PY" unproven <b.md | jq length)" "$c"
@@ -82,4 +83,14 @@ test_mc_a_record_without_the_output_leaves_the_criterion_unmet() {
   measured_ticket '[{"command": "cat hello.txt", "result": "hi"}]'
   assert_eq "false" "$(state_get '.tickets["1"].evidence.acceptance[2].met | tostring')"
   assert_contains "$(state_get '.tickets["1"].evidence.acceptance[2].evidence.why')" 'no output of `time cat hello.txt`'
+}
+
+test_mc_any_command_the_criterion_names_can_be_the_one_recorded_and_the_verifiers_why_is_kept() {
+  local c='`wave.sh merge` runs in under a second (`time ./merge.sh`)' out=
+  jq -n --arg c "$c" '{acceptance: [{criterion: $c, met: true, evidence: {checks: [{command: "time ./merge.sh", result: "0.2s"}]}}]}' >record.json
+  out=$(jq -n --arg c "$c" '[{criterion: $c, met: true, evidence: {}}]' | python3 -I "$CRITERIA_PY" proof record.json)
+  assert_eq true "$(jq '.[0].met' <<<"$out")"
+  out=$(jq -n --arg c "$c" '[{criterion: $c, met: false, evidence: {why: "it took 3s"}}]' | python3 -I "$CRITERIA_PY" proof missing.json)
+  assert_contains "$(jq -r '.[0].evidence.why' <<<"$out")" "it took 3s"
+  assert_contains "$(jq -r '.[0].evidence.why' <<<"$out")" "holds no output"
 }

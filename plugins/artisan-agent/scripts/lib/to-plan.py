@@ -444,7 +444,7 @@ def proof_flags(tickets, overrides):
             continue
         for c in tickets[n].get("acceptance") or []:
             what = criteria.measured_criterion(c)
-            if what and not criteria.proof_command(c) and not overridden(overrides, n, c):
+            if what and not criteria.proof_commands(c) and not overridden(overrides, n, c):
                 out.append({"ticket": n, "criterion": c, "measures": what})
     return out
 
