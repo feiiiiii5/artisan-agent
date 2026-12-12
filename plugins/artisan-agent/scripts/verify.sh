@@ -271,13 +271,14 @@ cmd_start() {
   # The claim holds the claimer's pid and is cleared if it ends before the
   # verifier is recorded; once recorded, the state file answers instead.
   local claim="$RUN_DIR/verify/claims/$t.$v"
-  mkdir -p "$RUN_DIR/verify/claims"
-  if ! mkdir "$claim" 2>/dev/null; then
+  # The claim is the pid file, created exclusively by the shell (noclobber), not
+  # the folder: uutils mkdir lets two concurrent calls both create one (#856).
+  mkdir -p "$claim"
+  if ! (set -C; echo $$ >"$claim/pid") 2>/dev/null; then
     echo "verify.sh: #$t's verifier $v is being started by another call; not starting another" >&2
     started_pid "$t" "$v"
     return 0
   fi
-  echo $$ >"$claim/pid"
   trap 'rm -rf "'"$claim"'"' EXIT
 
   local criteria= base= ib= wt= id= prompt= cfile= repo= title= path= expected= result= model= estimate= minutes= ref= suite=
