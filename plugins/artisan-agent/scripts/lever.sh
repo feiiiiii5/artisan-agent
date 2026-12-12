@@ -186,7 +186,7 @@ refuse_directories() {
       *) [ -d "$MAIN/$p" ] || { [ -n "$RUN_IWT" ] && [ -d "$RUN_IWT/$p" ]; } || continue ;;
     esac
     refuse "#$t: --expected-files $p is a directory, which overlaps every ticket touching anything under it; name the files it will change"
-  done <<<"${2//,/$'\n'}"
+  done <<<"$(printf '%s' "$2" | tr ',' '\n')"
 }
 
 # warn_wide_overlap ticket files: to stderr, the queued tickets the wave picker
