@@ -13,7 +13,7 @@ Wherever this skill puts something in front of the Artisan (the plan, a wave dig
 
 ## First: is the plugin current?
 
-Before anything else, run `${CLAUDE_PLUGIN_ROOT}/scripts/version-notice.sh`. If it prints something, say it as printed, first in your first message, then carry on. If it prints nothing, say nothing about versions. Skip it when `/artisan-agent:craft` handed over to you and has just run it.
+Before anything else, run `${CLAUDE_PLUGIN_ROOT}/scripts/version-notice.sh 2>/dev/null`. If it prints something, say it as printed, first in your first message, then carry on. If it prints nothing, say nothing about versions. Skip it when `/artisan-agent:craft` handed over to you and has just run it.
 
 ## Two tiers
 
@@ -49,7 +49,7 @@ This skill is Claude-callable, so another pipeline step can hand it work. Dispat
 
 ## Process
 
-**An open run first.** Before step 1, run `${CLAUDE_PLUGIN_ROOT}/scripts/run-digest.sh`. If it prints a digest, a run is open in this repo: open with the digest as printed and carry that run on from step 6; plan nothing new until the Artisan asks. Neither tier ever stops to compact: before each launch, whenever woken and before every message you send, check your context with `${CLAUDE_PLUGIN_ROOT}/scripts/drain.sh chat <run folder> --transcript <this chat's transcript, named by the plugin's start-up line>`, and add the one-line warning (or the one-time fallback ask) it calls for, as `references/context-drain.md` says.
+**An open run first.** Before step 1, run `${CLAUDE_PLUGIN_ROOT}/scripts/run-digest.sh`. If it prints a digest, a run is open in this repo: open with the digest as printed (after the version notice, if any) and carry that run on from step 6; plan nothing new until the Artisan asks. Neither tier ever stops to compact: before each launch, whenever woken and before every message you send, check your context with `${CLAUDE_PLUGIN_ROOT}/scripts/drain.sh chat <run folder> --transcript <this chat's transcript, named by the plugin's start-up line>`, and add the one-line warning (or the one-time fallback ask) it calls for, as `references/context-drain.md` says.
 
 ### 1. Read the queue and build the graph
 

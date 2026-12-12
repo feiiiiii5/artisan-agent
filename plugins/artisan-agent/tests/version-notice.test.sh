@@ -58,6 +58,7 @@ test_a_release_that_cannot_be_read_stops_nothing_and_says_so_on_stderr() {
   assert_contains "$(cat err)" "latest release"
 }
 
+# whole-tree rule: both front-door skills say the version notice first
 test_implement_plan_and_craft_run_the_notice_before_their_first_step() {
   local f= first= step=
   for f in implement-plan craft; do
@@ -65,5 +66,13 @@ test_implement_plan_and_craft_run_the_notice_before_their_first_step() {
     first=$(grep -n 'scripts/version-notice.sh' "$f" | head -n 1 | cut -d: -f1)
     step=$(grep -n '^## ' "$f" | sed -n 2p | cut -d: -f1)
     [ -n "$first" ] && [ "$first" -lt "$step" ] || fail "$f: the notice is not its first section"
+    # stdout only: an unreadable release must not be said by a current plugin.
+    assert_contains "$(cat "$f")" 'scripts/version-notice.sh 2>/dev/null`' "$f"
+    assert_contains "$(cat "$f")" "say it as printed, first" "$f"
   done
+}
+
+test_the_run_digest_opens_after_the_version_notice() {
+  assert_contains "$(grep '^\*\*An open run first' "$PLUGIN_ROOT/skills/implement-plan/SKILL.md")" \
+    "after the version notice"
 }

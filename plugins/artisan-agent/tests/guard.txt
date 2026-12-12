@@ -19,6 +19,7 @@ guard one-chat
 guard script-lookup
 guard design
 guard version
+guard version-notice
 guard state
 guard state-compat
 guard doc-layout

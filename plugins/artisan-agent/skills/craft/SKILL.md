@@ -12,7 +12,7 @@ Wherever you put something in front of the Artisan, follow `${CLAUDE_PLUGIN_ROOT
 
 ## First: is the plugin current?
 
-Before anything else, run `${CLAUDE_PLUGIN_ROOT}/scripts/version-notice.sh`. If it prints something, say it as printed, first in your first message, then carry on. If it prints nothing, say nothing about versions.
+Before anything else, run `${CLAUDE_PLUGIN_ROOT}/scripts/version-notice.sh 2>/dev/null`. If it prints something, say it as printed, first in your first message, then carry on. If it prints nothing, say nothing about versions.
 
 ## 1. Check for an open run first
 
