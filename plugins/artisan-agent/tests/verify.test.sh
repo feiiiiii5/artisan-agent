@@ -1223,6 +1223,46 @@ test_v_a_high_risk_change_runs_the_suite_once_for_the_tree_on_a_local_gate() { #
     "the risk record names the suite and the outcome the checks gave it"
 }
 
+# A high-risk ticket on a local gate with two recorded checks, whose suite is
+# the two joined (#851): each counts its calls; $TEST_TMPDIR/red fails the
+# second.
+two_check_high_risk_ticket() {
+  setup_wave
+  record_checks
+  printf -- '- `echo lint >>%s/lint-calls.txt`: proven to fail on 2026-11-01, breaking: made it fail\n' \
+    "$TEST_TMPDIR" >>"$PROJECT/CODING_STANDARDS.md"
+  printf '#!/bin/sh\necho call >>%s/suite-calls.txt\n[ ! -e %s/red ] && echo "suite ok"\n' "$TEST_TMPDIR" "$TEST_TMPDIR" >"$PROJECT/check.sh"
+  write_checking_verifier
+  risk_project '{"risk": "high", "reason": "rewrites the suite", "tests": []}'
+  returned_ticket
+  # The run's suite is the recorded checks joined, as plan.sh takes it.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = $c' \
+    --arg c "$("$SCRIPTS/checks.sh" suite --file "$PROJECT/CODING_STANDARDS.md")" >/dev/null
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "--suite-in-checks"
+}
+
+test_v_a_high_risk_suite_of_two_green_checks_is_recorded_as_run_and_passed() { # #851
+  two_check_high_risk_ticket
+  judge_verifier 1
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  assert_eq '1 1' "$(wc -l <"$TEST_TMPDIR/suite-calls.txt" | tr -d ' ') $(wc -l <"$TEST_TMPDIR/lint-calls.txt" | tr -d ' ')" \
+    "each check ran once across the risk step and the recorded checks"
+  assert_eq "high|suite|( sh check.sh ) && ( echo lint >>$TEST_TMPDIR/lint-calls.txt )|0|true" \
+    "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran, .command, .exit_code, .passed] | map(tostring) | join("|")')"
+}
+
+test_v_a_red_check_in_a_high_risk_suite_of_two_fails_it_by_name() { # #851
+  two_check_high_risk_ticket
+  touch "$TEST_TMPDIR/red"
+  judge_verifier 1
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_eq 'suite|1|false|sh check.sh' \
+    "$(state_get '.tickets["1"].evidence.risk | [.ran, .exit_code, .passed, .failed] | map(tostring) | join("|")')"
+  assert_contains "$(state_get '.tickets["1"].evidence.acceptance[0].evidence.why')" \
+    'full suite failed: `sh check.sh` exited 1'
+}
+
 test_v_a_high_risk_suite_that_the_checks_never_ran_is_not_taken_as_passed() { # #851
   setup_wave
   record_checks

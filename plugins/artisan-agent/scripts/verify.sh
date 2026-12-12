@@ -933,19 +933,24 @@ cmd_judge() {
   if [ -n "$risk_file" ]; then
     risk=$(jq -c 'if type == "object" then . else error("not a record") end' "$RUN_DIR/$risk_file" 2>/dev/null) \
       || risk='{"risk": null, "reason": "not judged: the verifier did not run the change-risk step", "ran": "none"}'
-    # ran: checks (#851): the suite ran once, in the recorded checks. The
-    # record then names it as what ran, with the outcome the checks gave it.
-    risk=$(jq -c --argjson res "$cres" '
+    # ran: checks (#851): the suite ran once, in the recorded checks, each
+    # under its own command (the suite joins them). The record then names it
+    # as what ran: passed only when every one has a result and passed, else
+    # failed names the first that does not.
+    risk=$(jq -c --argjson res "$cres" --argjson ck "$ck" '
       if .ran == "checks" then
-        . as $r | ([$res.results[]? | select(.command == $r.command)] | first) as $c
-        | if $c == null then . + {ran: "suite", exit_code: null, passed: false, missing: "the recorded checks did not run the suite"}
-          else . + {ran: "suite", exit_code: $c.exit_code, passed: $c.passed} end
+        [$ck.commands[] as $c | {command: $c, result: ([$res.results[]? | select(.command == $c)] | first)}] as $parts
+        | ([$parts[] | select(.result.passed != true)] | first) as $bad
+        | . + {ran: "suite"}
+          + if $parts == [] then {exit_code: null, passed: false, failed: .command}
+            elif $bad == null then {exit_code: 0, passed: true}
+            else {exit_code: $bad.result.exit_code, passed: false, failed: $bad.command} end
       else . end' <<<"$risk") || die "could not read the suite's outcome into the change risk of #$t"
     acc=$(printf '%s' "$acc" | jq -c --argjson r "$risk" '
       if $r.ran == "none" or $r.passed != false then . else
         map(.met = false | del(.human) | del(.gate)
           | .evidence = ((.evidence | objects // {})
-              + {why: "the change-risk step'"'"'s \(if $r.ran == "suite" then "full suite" else "extra tests" end) failed: `\($r.command)` \(if $r.exit_code == null then "was not run by the recorded checks" else "exited \($r.exit_code)" end)"}))
+              + {why: "the change-risk step'"'"'s \(if $r.ran == "suite" then "full suite" else "extra tests" end) failed: `\($r.failed // $r.command)` \(if $r.exit_code == null then "was not run by the recorded checks" else "exited \($r.exit_code)" end)"}))
       end') || die "could not apply the change risk to #$t's criteria"
     apply 'attempt_cost($t; "verify.\($v).risk"; $c)
       | .costs.workers_usd = ([.tickets[].cost_usd // 0] | add // 0)
