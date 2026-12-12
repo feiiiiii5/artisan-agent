@@ -5,8 +5,8 @@
 #
 # Usage: resolve-scope.sh --repo owner/name <issue>...
 #
-# A `plan` issue stands for its tickets: its sub-issues, or, when it has none,
-# the `- [ ] #<n>` task list in its body. Anything else is one ticket. Prints
+# A `plan` issue stands for its tickets: its sub-issues and the `- [ ] #<n>`
+# items its body lists under "## Tickets", each once. Anything else is one ticket. Prints
 # JSON on stdout:
 #   tickets   [{number, title, from, blocked_by}] open tickets, each once, in the order named;
 #             `from` is the plan issue it came through, or null when named itself;
@@ -18,6 +18,9 @@
 #   outside_blockers  [{plan, blocker}] open plans blocking a named plan that are not
 #             themselves named: their tickets may block this run's tickets
 #   plans     [{number, title}] the plan issues named, in order (#189)
+#   plan_differences  [{plan, body_only, sub_issue_only}] named plans whose body
+#             list and sub-issues differ: the numbers, closed ones included,
+#             found in only one of the two (#818)
 #   spec      {number, title} the first named issue's parent (a plan's parent is
 #             its spec; for a ticket in a plan, the plan's parent), or null when
 #             it has none or it can't be read. The plan
@@ -80,7 +83,7 @@ body_blockers() { # number what(ticket|plan) [want(open|closed)]
   printf '%s\n' "$out"
 }
 
-tickets='[]' skipped='[]' outside='[]' plans='[]' undone='[]'
+tickets='[]' skipped='[]' outside='[]' plans='[]' undone='[]' differences='[]'
 add_ticket() { # number title state from
   if [ "$3" != open ]; then
     skipped=$(jq -c --argjson n "$1" '. + [{number: $n, reason: "closed"}]' <<<"$skipped")
@@ -103,6 +106,10 @@ for n in "${NAMED[@]}"; do
     printf 'resolve-scope.sh: plan issue #%s has no tickets: it is a queued request, not a plan to run. Read it, then plan its work (/artisan-agent:to-plan) or name tickets instead.\n' "$n" >&2
     exit 3
   fi
+  differences=$(jq -c --argjson p "$n" --slurpfile m <(printf '%s\n' "$members") '
+    ($m[0] | map(select(.found_in == "body") | .number)) as $b
+    | ($m[0] | map(select(.found_in == "sub_issues") | .number)) as $s
+    | if ($b + $s) == [] or any(.[]; .plan == $p) then . else . + [{plan: $p, body_only: $b, sub_issue_only: $s}] end' <<<"$differences")
   while IFS=$'\t' read -r num title state; do
     add_ticket "$num" "$title" "$state" "$n"
   done < <(jq -r '.[] | [.number, .title, .state] | @tsv' <<<"$members")
@@ -174,5 +181,5 @@ if [ -n "$parent" ] && jq -e '(.labels // []) | map(.name) | index("plan")' <<<"
 fi
 [ -z "$parent" ] || spec=$(jq -c '{number, title}' <<<"$parent" 2>/dev/null) || spec=null
 
-jq -n --argjson t "$tickets" --argjson s "$skipped" --argjson o "$outside" --argjson p "$plans" --argjson sp "$spec" \
-  '{tickets: $t, skipped: $s, outside_blockers: $o, plans: $p, spec: $sp}'
+jq -n --argjson t "$tickets" --argjson s "$skipped" --argjson o "$outside" --argjson p "$plans" --argjson sp "$spec" --slurpfile d <(printf '%s\n' "$differences") \
+  '{tickets: $t, skipped: $s, outside_blockers: $o, plans: $p, spec: $sp, plan_differences: $d[0]}'

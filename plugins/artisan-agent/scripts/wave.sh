@@ -370,7 +370,7 @@ gate_allowance_seconds() {
     fi
   fi
   echo "wave.sh: orchestrator deadline +$mins min x $merges merge(s) for the merge gate ($src)" >&2
-  awk -v m="$mins" -v n="$merges" 'BEGIN { printf "%d\n", m * n * 60 }'
+  awk -v m="$mins" -v n="$merges" 'BEGIN { printf "%d\n", m * n * 60 }' # portable: numbers only
 }
 
 # orchestrator_estimate turns: the orchestrator's estimate in dollars when
@@ -459,9 +459,12 @@ check_orchestrator_exit() { # id attempt wave classification
     (.orchestrators | map(.id == $id and .attempt == $a) | index(true)) as $i
     | if $i == null or .orchestrators[$i].exit != null or .orchestrators[$i].handoff != null then . else
     . as $s
-    | [.tickets | to_entries[] | select((.value.wave // 0) > 0 and .value.wave <= $w) | .key as $t | .value as $k
+    | [.tickets | to_entries[] | .key as $t | .value as $k
+     | select((($k.wave // 0) > 0 and $k.wave <= $w) or $k.dispatch_refused.wave == $w)
      | ($k | verified_pass) as $passed
-     | if $k.status == "in_flight" then {ticket: $t, why: "in flight, no verdict", cause: "no-verdict"}
+     | if $k.status == "queued" and $k.dispatch_refused.wave == $w and $s.ci_park == null and $s.base_park == null
+       then {ticket: $t, why: "queued, its dispatch refused (exit \($k.dispatch_refused.exit))", cause: "dispatch-refused"}
+       elif $k.status == "in_flight" then {ticket: $t, why: "in flight, no verdict", cause: "no-verdict"}
        elif $k.status != "returned" then empty
        elif ($passed | not) and $s.ci_park != null then empty   # parked on CI: left returned for the next orchestrator (#823)
        elif ($passed | not) then {ticket: $t, why: "returned, no verdict", cause: "no-verdict"}
@@ -469,6 +472,7 @@ check_orchestrator_exit() { # id attempt wave classification
        else empty end] as $u
     | (if $cause != "" then $cause
        elif any($u[]; .cause == "no-verdict") then "no-verdict"
+       elif any($u[]; .cause == "dispatch-refused") then "dispatch-refused"
        elif ($u | length) > 0 then "unmerged"
        else "" end) as $c
     | (.orchestrators | map(.id == $id and .attempt == $a) | index(true)) as $i
@@ -715,6 +719,7 @@ cmd_start() {
       *) usage ;;
     esac
   done
+  heal_empty_agent_refs
   ib=$(integration_branch)
   run_repo | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' \
     || die "the plan's repo must be owner/name on the tracker (as docs/agents/issue-tracker.md names it), not $(run_repo)"
@@ -814,6 +819,7 @@ cmd_launch() {
   done
   local wt= last= id= attempt= wave= pid= cls= me= deadline= minutes= prompt= runner= turns= name= again=""
   local -a ended=("" "" "")
+  heal_empty_agent_refs
   wave=1 attempt=1
   last=$(last_orchestrator)
   if [ -n "$last" ]; then
@@ -930,7 +936,7 @@ $(jq -r .tail <<<"$pre")"
   [ -n "$estimate" ] || estimate=$plan_estimate
   [ -n "$estimate" ] || estimate=$(orchestrator_estimate "$turns") || exit 1
   estimate=$(clamp_estimate "$estimate")
-  minutes=$(awk -v s="$deadline" 'BEGIN { printf "%d", (s / 120 < 1 ? 1 : s / 120) }')
+  minutes=$(awk -v s="$deadline" 'BEGIN { printf "%d", (s / 120 < 1 ? 1 : s / 120) }') # portable: numbers only
 
   # Its name (#189): a later attempt at the same wave says how it came; the
   # attempt before it recorded a hand-off, however this launch was called.
@@ -1002,7 +1008,7 @@ EOF
   [ "$(state_lock_holder "$RUN_DIR")" = "$runner" ] \
     || die "$id started (pid $runner) but did not take the state lock; see $RUN_DIR/workers/$id.$attempt/runner.log"
   awk -v id="$id" -v t="$turns" -v e="$estimate" \
-    'BEGIN { printf "wave.sh: %s has %d turns and an estimate of $%.2f (cap $%.2f)\n", id, t, e, e * 2 }' >&2
+    'BEGIN { printf "wave.sh: %s has %d turns and an estimate of $%.2f (cap $%.2f)\n", id, t, e, e * 2 }' >&2 # portable: a ticket id and numbers
   printf '%s %s %s\n' "$id" "$attempt" "$runner"
   # The step after a launch, from the script itself (#237): a chat holding
   # older skill text still learns it.
@@ -1331,6 +1337,9 @@ cmd_dispatch() {
   [ "$human_check" = false ] \
     || die "#$t is a Human check: the Artisan answers it at a gate (gate.sh check); it is never dispatched to a worker"
   [ "$status" = queued ] || die "#$t is $status, not queued"
+  # An earlier refusal is stale: only this dispatch's outcome stands (#824).
+  [ "$(get --arg t "$t" '.tickets[$t].dispatch_refused != null')" = false ] \
+    || apply 'del(.tickets[$t].dispatch_refused)' --arg t "$t"
   [ "$hands_on" = true ] \
     || die "#$t is a hands-on ticket, held for the Artisan (human.sh); it is never dispatched to a worker"
   if [ "$urgent" = true ]; then
@@ -1354,6 +1363,11 @@ cmd_dispatch() {
     check_blockers "$t"
     "$SCRIPT_DIR/wave-width.sh" check "$RUN_DIR" "$t" || exit $?
   fi
+  # From here the ticket is dispatchable: a refusal is recorded, so the
+  # orchestrator's exit can't pass as completed with it still queued (#824).
+  REFUSED_TICKET=$t
+  STATE_OUTER_TRAP='note_refusal $?'
+  trap "$STATE_OUTER_TRAP" EXIT
 
   local ib= base= branch= n= wt= prev= repo= title= path= expected= estimate= minutes= model= turns= deadline= prompt= pid= ref=
   local pre= attempts=
@@ -1381,16 +1395,21 @@ cmd_dispatch() {
   # uncommitted work is committed as WIP so a fresh worker can take the branch,
   # whoever asked for the retry. It is the ticket's one automatic retry when
   # none ran yet (recorded below, once the worktree is made).
-  local not_completed=false auto_retry=false
+  local not_completed=false auto_retry=false lost=false
   if [ "$n" -gt 1 ]; then
     not_completed=$(get --arg t "$t" --argjson p "$((n - 1))" '[.tickets[$t].failures[] | select(.attempt == $p and .kind == "not-completed")] | length > 0')
     [ "$not_completed" = false ] || auto_retry=$(get --arg t "$t" '(.tickets[$t].auto_retry // null) == null')
   fi
+  # A requeued attempt's session was lost (#824): its uncommitted work is
+  # committed as WIP too.
+  [ "$n" -le 1 ] || lost=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.tickets[$t].requeues // [] | .[]; .attempt == $p)')
   if [ -n "$prev" ] && [ -d "$prev" ]; then
     # A retry continues the same branch in a fresh worktree; the old one must be clean.
-    if [ "$not_completed" = true ] && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
+    if { [ "$not_completed" = true ] || [ "$lost" = true ]; } && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
+      local wip_why="ended without a completion line"
+      [ "$lost" = false ] || wip_why="was lost and requeued"
       if git -C "$prev" add -A >/dev/null 2>&1 \
-        && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t ended without a completion line (automatic)" >/dev/null 2>&1; then
+        && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t $wip_why (automatic)" >/dev/null 2>&1; then
         apply 'event({event: "wip-commit", ticket: $t, attempt: ($n - 1), automatic: true,
                       commit: $c}; $now)' --arg t "$t" --argjson n "$n" --arg c "$(git -C "$prev" rev-parse HEAD)"
       else
@@ -1558,10 +1577,30 @@ EOF
     printf -- '- These tickets whose expected files overlap yours have merged into the integration branch since your last attempt. Your branch may not have them yet: merge the integration branch before you build on the files you share:\n' >>"$prompt"
     printf '%s' "${merged_since%x}" >>"$prompt"
   fi
+  # The last attempt vanished (also one requeued after a host restart, which is
+  # no failure) after committing (#833): the retry verifies that work before it
+  # builds anything. A steered attempt is not one: its notes change the work.
+  # .from is the branch head past which the work is unverified: this attempt's
+  # start, or the vanished attempt's whose work it was handed.
+  mkdir -p "$RUN_DIR/prompts"
+  local holds_work= from= since=
+  from=$(git -C "$MAIN" rev-parse "refs/heads/$branch")
+  since=$(cat "$RUN_DIR/prompts/$t.$((n - 1)).from" 2>/dev/null) || since=
+  case "${prev_cls:-}" in
+    "failed vanished"*)
+      if [ ! -f "$RUN_DIR/results/$t.$((n - 1)).result.json" ] && [ ! -f "$RUN_DIR/steering/$t.$((n - 1)).json" ] && [ -n "$since" ] \
+        && [ "$(git -C "$MAIN" rev-list --count --no-merges "$from" "^$since" "^$base")" -gt 0 ]; then
+        holds_work=1
+        from=$since
+        printf -- '- The last attempt vanished (its runner was gone, with no result) after committing to %s. The branch holds its work. Verify it first; do not rebuild it. Run the floor: %s floor --base %s --head HEAD --learned %s, and run the test files it prints. Then check git diff %s...HEAD against every acceptance criterion. When the floor passes and the branch covers them all, build nothing: go on to the review and the evidence record. Build, test-first, only what is missing or red. Invoke the mattpocock-skills:tdd and mattpocock-skills:code-review skills all the same: the verifier requires both.\n' \
+          "$branch" "$SCRIPT_DIR/selection.sh" "$base" "$RUN_DIR/learned-floor.txt" "$base" >>"$prompt"
+      fi ;;
+  esac
+  printf '%s\n' "$from" >"$RUN_DIR/prompts/$t.$n.from"
   if [ "$n" -gt 1 ] && [ "$n_failures" -gt 0 ]; then
     printf -- '- This is a retry, attempt %s of %s. The last attempt failed: %s\n' "$n" \
       "$attempts_allowed" "$last_failure" >>"$prompt"
-    failure_evidence "$t" "$((n - 1))" >"$RUN_DIR/prompts/$t.$n.failure.md"
+    failure_evidence "$t" "$((n - 1))" "$holds_work" >"$RUN_DIR/prompts/$t.$n.failure.md"
     { echo; cat "$RUN_DIR/prompts/$t.$n.failure.md"; } >>"$prompt"
   fi
 
@@ -1588,9 +1627,22 @@ EOF
     "$SCRIPT_DIR/state.sh" dispatch "$RUN_DIR" "$t" "$pid"
   else
     "$SCRIPT_DIR/state.sh" dispatch "$RUN_DIR" "$t" "$pid" \
-      "$(awk -v now="$(state_now)" -v m="$minutes" 'BEGIN { printf "%d", now + m * 120 }')"
+      "$(awk -v now="$(state_now)" -v m="$minutes" 'BEGIN { printf "%d", now + m * 120 }')" # portable: numbers only
   fi
   printf '%s\n' "$pid"
+}
+
+# note_refusal status: cmd_dispatch's exit trap. A dispatchable ticket still
+# queued after a failed dispatch keeps tickets.<t>.dispatch_refused (#824).
+REFUSED_TICKET=
+note_refusal() { # status
+  [ "$1" -ne 0 ] || return 0
+  STATE_OUTER_TRAP=
+  apply 'if .tickets[$t].status != "queued" then . else
+      current_wave as $w | .tickets[$t].dispatch_refused = {wave: $w, exit: $rc, at: $now}
+      | event({event: "dispatch-refused", ticket: $t, wave: $w, exit: $rc}; $now) end' \
+    --arg t "$REFUSED_TICKET" --argjson rc "$1"
+  exit "$1"
 }
 
 # The branch the Artisan's PRs go to (and an urgent ticket branches from).
@@ -1601,9 +1653,10 @@ main_branch() {
 
 # failure_evidence ticket attempt: what a retry's fresh worker is told about
 # the attempt that failed, from that attempt's files and its branch. Bounded:
-# a few lines from each source, never a transcript.
+# a few lines from each source, never a transcript. A third argument says the
+# commits are a vanished attempt's work, to be verified first (#833).
 failure_evidence() {
-  local t="$1" p="$2" w="$RUN_DIR/workers/$1.$2" res="$RUN_DIR/results/$1.$2.result.json"
+  local t="$1" p="$2" holds_work="${3:-}" w="$RUN_DIR/workers/$1.$2" res="$RUN_DIR/results/$1.$2.result.json"
   local exitf="$RUN_DIR/results/$1.$2.exit.json" branch= base= log=
   echo "## Failure evidence from attempt $p"
   echo
@@ -1645,7 +1698,9 @@ failure_evidence() {
   branch=$(get --arg t "$t" '.tickets[$t].branch')
   base=$(get --arg t "$t" '.tickets[$t].base // ""')
   if [ -n "$base" ] && log=$(git -C "$MAIN" log --oneline -n 10 "$base..refs/heads/$branch" 2>/dev/null) && [ -n "$log" ]; then
-    echo "- Its commits, already on $branch (build on them or replace them):"
+    local use="build on them or replace them"
+    [ -z "$holds_work" ] || use="they hold its work: verify them first"
+    echo "- Its commits, already on $branch ($use):"
     printf '%s\n' "$log" | sed 's/^/    /'
   else
     echo "- It left no commits on $branch."
@@ -2894,7 +2949,7 @@ quarantine_flaky() {
   while IFS= read -r t; do
     name=$(jq -r '[.where, .name] | map(select(. != null)) | join(" ")' <<<"$t")
     if ! [[ $name =~ $named ]]; then left=$(jq -c --argjson t "$t" '. + [$t]' <<<"$left"); continue; fi
-    n=$(awk -v p="$name #" 'index($0, p) == 1 { s = substr($0, length(p) + 1); sub(/ .*/, "", s); print s; exit }' "$wt/$qf")
+    n=$(awk -v p="$name #" 'index($0, p) == 1 { s = substr($0, length(p) + 1); sub(/ .*/, "", s); print s; exit }' "$wt/$qf") # portable: a single-line name
     [ -z "$n" ] || jq -e --argjson n "$n" 'any(.[]; .number == $n)' <<<"$open" >/dev/null || n=
     [ -n "$n" ] || n=$(jq -r --arg t "Flaky test: $name" 'first(.[] | select(.title == $t) | .number) // empty' <<<"$open")
     body="\`$name\` failed the merge gate for $label on CI run $run ($url) and passed when it was rerun, in run $RUN_ID. It is quarantined in \`$qf\`: it still runs and reports, but can't fail a gate. Make it reliable, then close this ticket and take its quarantine line out."

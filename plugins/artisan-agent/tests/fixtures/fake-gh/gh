@@ -192,7 +192,7 @@ no_runner_jobs() { # id attempt
 }
 NO_RUNNER_MESSAGE="The job was not acquired by Runner of type hosted even after multiple attempts"
 
-api_method=GET api_fields= api_input= api_jq= api_escapes=
+api_paginate= api_method=GET api_fields= api_input= api_jq= api_escapes=
 if [ "${1:-}" = api ]; then
   shift
   api_args=("$@") api_rest=()
@@ -200,7 +200,7 @@ if [ "${1:-}" = api ]; then
   while [ $# -gt 0 ]; do
     case "$1" in
       --jq|-q) api_jq=$2; shift 2; continue ;;
-      --paginate) shift; continue ;;
+      --paginate) api_paginate=1; shift; continue ;;
     esac
     api_rest+=("$1")
     case "$1" in
@@ -355,7 +355,8 @@ case "${1:-} ${2:-}" in
         need_issue "$n"
         list='[]'
         [ -f "$FAKE_GH_DIR/sub_issues-$n.json" ] && list=$(cat "$FAKE_GH_DIR/sub_issues-$n.json")
-        for b in $(printf '%s' "$list" | jq -r '.[]'); do jq -c '{number, title, state, labels}' "$(issue_file "$b")"; done | jq -s . ;;
+        for b in $(printf '%s' "$list" | jq -r '.[]'); do jq -c '{number, title, state, labels}' "$(issue_file "$b")"; done | jq -s --arg all "$api_paginate" \
+          'if $all == "" or length == 0 then .[:30] else range(0; length; 30) as $i | .[$i:$i + 30] end' ;;
       repos/*/issues/*/parent)
         n=${path%/parent}; n=${n##*/}
         need_issue "$n"
@@ -387,7 +388,7 @@ case "${1:-} ${2:-}" in
         if [ "$n" -ge 1000 ] 2>/dev/null; then lf="$FAKE_GH_DIR/ci-log-failed-$((n / 1000))"; n=$((n % 1000)); fi
         [ -n "$lf" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
         name=$(cut -f1 "$lf" | awk '!s[$0]++' | sed -n "${n}p")
-        raw=$(awk -F'\t' -v j="$name" '$1 == j { sub(/^[^\t]*\t[^\t]*\t/, ""); print }' "$lf")
+        raw=$(awk -F'\t' -v j="$name" '$1 == j { sub(/^[^\t]*\t[^\t]*\t/, ""); print }' "$lf") # portable: a single-line name
         if [ -z "$api_escapes" ] && [ ! -e "$FAKE_GH_DIR/gh-old" ]; then
           case "$raw" in *$'\x1b'*) echo "gh: the response holds terminal escape sequences; pass --allow-escape-sequences to print it" >&2; exit 1 ;; esac
         fi

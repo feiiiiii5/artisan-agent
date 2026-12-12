@@ -207,6 +207,29 @@ apply() {
     --argjson now "$(state_now)" "$@"
 }
 
+# heal_empty_agent_refs: a host restart can leave a ref under refs/heads/agent/
+# as an empty file, which breaks every fetch (#824). Each is named and removed,
+# and put back at the last commit its reflog holds, when that commit exists.
+# Git renames a ref into place, so an empty one is never a write in progress.
+heal_empty_agent_refs() {
+  local common="" file="" ref="" last=""
+  common=$(git -C "$MAIN" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
+  [ -d "$common/refs/heads/agent" ] || return 0
+  while IFS= read -r file; do
+    ref=${file#"$common"/}
+    rm -f "$file" || die "$ref is an empty file, which breaks git fetch; remove it: rm '$file'"
+    # packed-refs may still hold the branch, at an older commit than the reflog.
+    last=$(awk 'NF > 1 { c = $2 } END { print c }' "$common/logs/$ref" 2>/dev/null) || last=""
+    if [ -n "$last" ] && [ "$last" != "$(git -C "$MAIN" rev-parse -q --verify "$ref" 2>/dev/null)" ] \
+      && git -C "$MAIN" rev-parse -q --verify "$last^{commit}" >/dev/null 2>&1 \
+      && git -C "$MAIN" update-ref "$ref" "$last" 2>/dev/null; then
+      echo "wave.sh: removed the empty ref $ref and restored it to $last, from its reflog" >&2
+      continue
+    fi
+    echo "wave.sh: removed the empty ref $ref" >&2
+  done < <(find "$common/refs/heads/agent" -type f -size 0 ! -name '*.lock')
+}
+
 integration_branch() {
   if [ -n "$RUN_READ" ]; then printf '%s\n' "$RUN_IB"; else get '.integration.branch'; fi
 }
@@ -282,7 +305,7 @@ integration_worktree() {
 # The estimate passed to run-ticket.sh, which caps the session at twice it.
 clamp_estimate() { # usd
   if [ -n "${ARTISAN_MAX_BUDGET_USD:-}" ]; then
-    awk -v e="$1" -v c="$ARTISAN_MAX_BUDGET_USD" 'BEGIN { h = c / 2; printf "%.2f", (e > h ? h : e) }'
+    awk -v e="$1" -v c="$ARTISAN_MAX_BUDGET_USD" 'BEGIN { h = c / 2; printf "%.2f", (e > h ? h : e) }' # portable: numbers only
   else
     printf '%s\n' "$1"
   fi

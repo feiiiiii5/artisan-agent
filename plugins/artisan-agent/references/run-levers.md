@@ -19,12 +19,12 @@ While a wave's orchestrator holds the state lock, the chat can't write the state
 A higher-priority ticket gets its own plan step, shown as one line, which is the scope gate:
 
 ```bash
-lever.sh add <run> <ticket> --model M --estimate-usd N [--title T] [--minutes N] [--expected-files a/,b.sh] [--priority P]
+lever.sh add <run> <ticket> --model M --estimate-usd N [--title T] [--minutes N] [--expected-files a/x.sh,b.sh] [--priority P]
 # Add #12 (Title): claude-sonnet-5-5, estimate $0.5, run budget $6.25 -> $6.88 (estimate plus the 25% overrun allowance)
-lever.sh add … --expected-files a/,b.sh --approve       # the Artisan's yes
+lever.sh add … --expected-files a/x.sh,b.sh --approve       # the Artisan's yes
 ```
 
-Without `--approve` nothing is recorded. `--approve` refuses (exit 6) without `--expected-files`: `wave-width.sh` takes a ticket with no expected files to overlap every other ticket, so it would run alone in each wave it joins (#660). Approved, the ticket joins `plan.scope` with its caps (as the plan step sets them), `plan.estimate_usd` and `plan.budget_usd` grow by the estimate and its overrun allowance (`plan.additions` records each, with the budget before and after), and it carries `priority` (default 1; planned tickets are 0). The reconciler orders the frontier by priority, then number, so the ticket dispatches in the next wave ahead of lower-priority work. Work in flight is untouched.
+Without `--approve` nothing is recorded. `--approve` refuses (exit 6) without `--expected-files`: `wave-width.sh` takes a ticket with no expected files to overlap every other ticket, so it would run alone in each wave it joins (#660). `add` also refuses (exit 6), approved or not, a directory in `--expected-files` (a path ending in `/`, or one that is a directory in the main checkout or integration worktree): name the files. When the added ticket overlaps more than half the queued tickets, it warns on stderr with their numbers, and still goes on (#835). Approved, the ticket joins `plan.scope` with its caps (as the plan step sets them), `plan.estimate_usd` and `plan.budget_usd` grow by the estimate and its overrun allowance (`plan.additions` records each, with the budget before and after), and it carries `priority` (default 1; planned tickets are 0). The reconciler orders the frontier by priority, then number, so the ticket dispatches in the next wave ahead of lower-priority work. Work in flight is untouched.
 
 ## Urgent tickets
 

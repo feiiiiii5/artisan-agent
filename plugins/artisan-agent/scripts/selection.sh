@@ -148,7 +148,7 @@ guard_tests() {
     [ "$dir" = . ] && dir= || dir="$dir/"
     while read -r kind name rest; do
       [ "$kind" = guard ] && [ -n "$name" ] || continue
-      awk -v d="$dir" -v n="$name" 'index($0, d) == 1 {
+      awk -v d="$dir" -v n="$name" 'index($0, d) == 1 { # portable: a path, no newline
           b = substr($0, length(d) + 1)
           if (b !~ /\// && (b == n || index(b, n ".") == 1)) print
         }' "$tests"

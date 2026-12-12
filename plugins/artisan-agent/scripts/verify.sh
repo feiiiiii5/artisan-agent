@@ -269,13 +269,14 @@ cmd_start() {
   # The claim holds the claimer's pid and is cleared if it ends before the
   # verifier is recorded; once recorded, the state file answers instead.
   local claim="$RUN_DIR/verify/claims/$t.$v"
-  mkdir -p "$RUN_DIR/verify/claims"
-  if ! mkdir "$claim" 2>/dev/null; then
+  # The claim is the pid file, created exclusively by the shell (noclobber), not
+  # the folder: uutils mkdir lets two concurrent calls both create one (#856).
+  mkdir -p "$claim"
+  if ! (set -C; echo $$ >"$claim/pid") 2>/dev/null; then
     echo "verify.sh: #$t's verifier $v is being started by another call; not starting another" >&2
     started_pid "$t" "$v"
     return 0
   fi
-  echo $$ >"$claim/pid"
   trap 'rm -rf "'"$claim"'"' EXIT
 
   local criteria= base= ib= wt= id= prompt= cfile= repo= title= path= expected= result= model= estimate= minutes= ref= suite=
@@ -361,7 +362,7 @@ cmd_start() {
   # criteria (verifier-deadline.sh), or the fixed 30 minutes without history.
   local dl="" dl_seconds="" dl_source=""
   if [ -n "$minutes" ]; then
-    dl_seconds=$(awk -v m="$minutes" 'BEGIN { s = m * 2 * 60; if (s > int(s)) s = int(s) + 1; print s }')
+    dl_seconds=$(awk -v m="$minutes" 'BEGIN { s = m * 2 * 60; if (s > int(s)) s = int(s) + 1; print s }') # portable: numbers only
     dl_source="the plan's verifier.minutes ($minutes, doubled)"
   else
     minutes=$DEFAULT_MINUTES
@@ -461,6 +462,7 @@ cmd_start() {
     fi
     printf -- '- A criterion measured on the run'"'"'s PR or CI run after merge (a PR run'"'"'s wall time or duration, a run id, a PR'"'"'s CI timing): mark it "met": "human" with evidence.why saying it is measured after merge. No one in the run can observe it; it moves to the Human check and does not fail the ticket.\n'
     printf -- '- A criterion about CI, the merge gate or the PR ("CI green", "the PR shows / lists …", "merge gate green"): mark it "met": "gate" and don'"'"'t judge it. Workers never open PRs and the merge gate runs after you, so nothing in this checkout can show it; wave.sh merge'"'"'s gate is what satisfies it. Never for a criterion about code that runs CI or the merge gate: judge that one.\n'
+    printf -- '- A criterion with a time limit, a repeat count or a load condition names a proof command in backticks. The worker'"'"'s record holds that command and its output in the criterion'"'"'s evidence.checks; judge the output against the limit, and don'"'"'t run the measurement yourself. The output is copied into your evidence for you.\n'
     printf -- '- The acceptance criteria, verbatim and in order (also in %s):\n' "$cfile"
     if [ -n "$clisted" ]; then printf '%s\n' "$clines"
     else printf '%s' "$criteria" | jq -r 'to_entries[] | "  \(.key + 1). \(.value)"'; fi
@@ -892,6 +894,10 @@ cmd_judge() {
         | .evidence = ((.evidence | objects // {})
             + {why: "no built screenshot stored in the run folder for \($missing | join(", ")) (built-screenshot.sh capture puts it there and in the record'"'"'s built_screenshots)"})
       end)') || die "could not apply the built screenshots to #$t's criteria"
+  # A measured criterion (#815): the output of the proof command it names,
+  # from the worker's record, goes into its evidence; without it, unmet.
+  acc=$(printf '%s' "$acc" | python3 -I "$SCRIPT_DIR/lib/criteria.py" proof "$record") \
+    || die "could not add the proof commands' output to #$t's criteria"
   # A red recorded check: every criterion marked met that cites it is unmet;
   # one no criterion cites leaves no criterion shown met, nor any left to a
   # Human check or the merge gate (a broken build is not passed on to the

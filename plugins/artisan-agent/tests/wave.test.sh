@@ -185,7 +185,9 @@ verify() {
     esac
   done
 }
-for t in \$("\$S/reconcile.sh" "\$R"); do "\$S/wave.sh" dispatch "\$R" "\$t" >/dev/null; done
+# ORCH_BEFORE names a file sourced first; a failed dispatch is then passed over.
+[ -z "\${ORCH_BEFORE:-}" ] || . "\$ORCH_BEFORE"
+for t in \$("\$S/reconcile.sh" "\$R"); do "\$S/wave.sh" dispatch "\$R" "\$t" >/dev/null || [ -n "\${ORCH_BEFORE:-}" ]; done
 snap dispatch
 while [ "\$(inflight)" -gt 0 ]; do
   "\$S/wait-any.sh" "\$R" --timeout 5 >/dev/null || true
@@ -1672,4 +1674,86 @@ test_the_worker_brief_ignores_the_pipelines_own_comments_on_the_ticket() {
   "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
   case "$(cat "$RUN_DIR/prompts/1.1.md")" in *0001-unrelated*) fail "a pipeline comment matched an ADR" ;; esac
   wait_for "$RUN_DIR/results/1.1.exit.json" 30
+}
+
+# A dispatchable ticket whose dispatch failed keeps the wave from ending
+# completed (#824): a directory that is not its worktree is in the way.
+test_an_orchestrator_that_could_not_dispatch_a_ticket_does_not_end_completed() {
+  setup_wave
+  export ORCH_STOP=returned ORCH_BEFORE="$TEST_TMPDIR/refused.sh"
+  cat >"$ORCH_BEFORE" <<'SH'
+mkdir -p "$(dirname "$(jq -r .integration.worktree "$R/state.json")")/r1-1.1"
+SH
+  exit_wave
+  assert_contains "$STATUS_OUT" "orchestrator: completed"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_exit_decision dispatch-refused '["1"]' "#1 queued, its dispatch refused"
+}
+
+# A host restart truncated the attempt's folder (#824).
+test_a_truncated_attempt_folder_is_requeued_and_the_ticket_dispatches() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  local dead=
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  mkdir -p "$RUN_DIR/workers/1.1"
+  : >"$RUN_DIR/workers/1.1/runner.pid"
+  : >"$RUN_DIR/workers/1.1/output.json"
+  : >"$RUN_DIR/workers/1.1/session.pgid"
+  "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 1 "$dead" 9999999999
+  "$SCRIPTS/sweep.sh" "$RUN_DIR" >/dev/null
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq 0 "$(state_get '.tickets["1"].failures | length')"
+  assert_eq empty-attempt-folder "$(state_get '[.events[] | select(.event == "requeued")] | last | .reason')"
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null || fail "the ticket did not dispatch"
+  assert_eq 2 "$(state_get '.tickets["1"].attempts')"
+}
+
+# The lost attempt's uncommitted work does not block the next one (#824).
+test_a_lost_attempts_uncommitted_work_is_committed_for_the_next() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  export WORKER_SLEEP=30
+  local pid= wt=
+  pid=$("$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1)
+  wt=$(state_get '.tickets["1"].worktree')
+  kill_test_processes
+  echo half >"$wt/half.txt"
+  : >"$RUN_DIR/workers/1.1/runner.pid"
+  : >"$RUN_DIR/workers/1.1/session.pgid"
+  rm -f "$RUN_DIR/results/1.1.exit.json"
+  "$SCRIPTS/sweep.sh" "$RUN_DIR" >/dev/null
+  export WORKER_SLEEP=0
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null || fail "the ticket did not dispatch"
+  assert_eq half "$(git -C "$PROJECT" show agent/1:half.txt)"
+}
+
+# The same folder where the launch was never recorded: the ticket is queued.
+test_a_truncated_folder_of_an_unrecorded_launch_is_requeued() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  mkdir -p "$RUN_DIR/workers/1.1"
+  : >"$RUN_DIR/workers/1.1/runner.pid"
+  jq '.tickets["1"].wave = 1' "$RUN_DIR/state.json" >"$RUN_DIR/state.tmp" && mv "$RUN_DIR/state.tmp" "$RUN_DIR/state.json"
+  "$SCRIPTS/sweep.sh" "$RUN_DIR" >/dev/null
+  assert_eq "queued 1" "$(state_get '.tickets["1"] | "\(.status) \(.attempts)"')"
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null || fail "the ticket did not dispatch"
+}
+
+# A host restart left a branch ref as an empty file (#824).
+test_launch_names_and_removes_an_empty_agent_ref() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  git -C "$PROJECT" branch agent/1 HEAD
+  : >"$PROJECT/.git/refs/heads/agent/1"
+  : >"$PROJECT/.git/refs/heads/agent/2"
+  local out=
+  out=$("$SCRIPTS/wave.sh" launch "$RUN_DIR" 2>&1) || fail "launch failed: $out"
+  assert_contains "$out" "removed the empty ref refs/heads/agent/1 and restored it to $MAIN_HEAD"
+  assert_contains "$out" "removed the empty ref refs/heads/agent/2"
+  assert_eq "$MAIN_HEAD" "$(git -C "$PROJECT" rev-parse refs/heads/agent/1)"
+  [ ! -e "$PROJECT/.git/refs/heads/agent/2" ] || fail "the empty ref agent/2 is still there"
+  wait_for "$RUN_DIR/results/orchestrator-w1.1.exit.json" 60
 }

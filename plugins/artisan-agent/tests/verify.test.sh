@@ -129,10 +129,10 @@ test_v_a_classifier_error_does_not_record_an_error_verdict_or_start_a_second_ver
   returned_ticket
   "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
   wait_for "$RUN_DIR/results/verify-1.1.exit.json" 30
-  # Take the exit record away and empty the pid: the classifier can't read
+  # Take the exit record away and garble the pid: the classifier can't read
   # the verifier's state, which must not look like a dead verifier.
   mv "$RUN_DIR/results/verify-1.1.exit.json" "$TEST_TMPDIR/exit.json"
-  : >"$RUN_DIR/workers/verify-1.1/runner.pid"
+  echo "not a pid" >"$RUN_DIR/workers/verify-1.1/runner.pid"
   JUDGE_STATUS=0
   "$SCRIPTS/verify.sh" judge "$RUN_DIR" 1 >"$TEST_TMPDIR/judge.out" 2>"$TEST_TMPDIR/judge.err" || JUDGE_STATUS=$?
   assert_eq 1 "$JUDGE_STATUS" "an error, not exit 14 (verifier failed, start again)"
@@ -140,6 +140,7 @@ test_v_a_classifier_error_does_not_record_an_error_verdict_or_start_a_second_ver
   assert_eq 1 "$(state_get '.tickets["1"].verifications | length')" "no second verifier"
   assert_eq "null" "$(state_get '.tickets["1"].verifications[0].verdict')" "no error verdict"
   # Its pid never comes: start waits ARTISAN_VERIFIER_UP_SECONDS for it, then gives up (#169).
+  : >"$RUN_DIR/workers/verify-1.1/runner.pid"
   local began=$SECONDS
   if ARTISAN_VERIFIER_UP_SECONDS=1 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null 2>&1; then fail "start launched another verifier over an unclassifiable one"; fi
   [ $((SECONDS - began)) -lt 5 ] || fail "start waited $((SECONDS - began))s for a pid, not the 1s set"
@@ -182,16 +183,35 @@ test_v_two_starts_at_once_launch_one_verifier() {
   setup_wave
   returned_ticket
   local i= pids=
+  # A losing start waits for the winner to prepare and launch the verifier,
+  # which can pass the default 10s on a loaded machine (#856).
+  export ARTISAN_VERIFIER_UP_SECONDS=300
   for i in 1 2 3 4; do
-    "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >"$TEST_TMPDIR/start.$i" 2>/dev/null &
+    "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >"$TEST_TMPDIR/start.$i" 2>"$TEST_TMPDIR/err.$i" &
     pids="$pids $!"
   done
-  for i in $pids; do wait "$i" || fail "a concurrent start failed"; done
+  for i in $pids; do wait "$i" || fail "a concurrent start failed: $(cat "$TEST_TMPDIR"/err.*)"; done
+  wait_for "$RUN_DIR/results/verify-1.1.exit.json" 120
   judge_verifier 1
   assert_eq "pass 2/2" "$JUDGE_OUT"
   assert_eq 1 "$(cat "$TEST_TMPDIR"/start.* | sort -u | wc -l | tr -d ' ')" "every call names the same verifier"
   assert_eq 1 "$(state_get '.tickets["1"].verifications | length')"
   [ ! -e "$RUN_DIR/workers/verify-1.2" ] || fail "a second verifier was launched"
+}
+
+# uutils mkdir can let two concurrent calls both create one folder (#856), so
+# the claim must not rest on mkdir refusing: here it never does.
+test_v_a_held_claim_holds_even_when_mkdir_lets_a_second_call_through() {
+  setup_wave
+  returned_ticket
+  mkdir -p "$TEST_TMPDIR/bin" "$RUN_DIR/verify/claims/1.1"
+  printf '#!/bin/sh\nexec %s -p "$@"\n' "$(command -v mkdir)" >"$TEST_TMPDIR/bin/mkdir"
+  chmod +x "$TEST_TMPDIR/bin/mkdir"
+  echo "$CHAT" >"$RUN_DIR/verify/claims/1.1/pid"   # a live start's claim
+  PATH="$TEST_TMPDIR/bin:$PATH" ARTISAN_VERIFIER_UP_SECONDS=1 \
+    assert_status 8 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1
+  assert_eq 0 "$(state_get '.tickets["1"].verifications // [] | length')" "a second start launched"
+  assert_eq "$CHAT" "$(cat "$RUN_DIR/verify/claims/1.1/pid")" "the claim is still its holder's"
 }
 
 test_v_a_start_that_fails_before_launching_does_not_wedge_the_attempt() {

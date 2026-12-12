@@ -746,13 +746,13 @@ run_advisory() {
   budget=$(advisory_conf advisory_budget_usd 2>/dev/null | jq -r '. // 1') || budget=1
   minutes=$(advisory_conf advisory_timeout_minutes 2>/dev/null | jq -r '. // 10') || minutes=10
   left=$(get -r 'if .plan.budget_usd == null then "" else (.plan.budget_usd - (.costs.total_usd // 0)) | . * 100 | floor / 100 end')
-  if [ -n "$left" ] && awk -v l="$left" 'BEGIN { exit !(l <= 0) }'; then
+  if [ -n "$left" ] && awk -v l="$left" 'BEGIN { exit !(l <= 0) }'; then # portable: numbers only
     why="the run's budget has \$$left left"
   elif ! why=$(headless_check_add_dirs --add-dir "$RUN_DIR" 2>&1); then
     : # the run folder sits under a .claude/ folder: why says so
   else
-    if [ -n "$left" ] && awk -v l="$left" -v b="$budget" 'BEGIN { exit !(l < b) }'; then budget=$left; fi
-    secs=$(awk -v m="$minutes" 'BEGIN { s = m * 60; printf "%d", (s < 1 ? 1 : s) }')
+    if [ -n "$left" ] && awk -v l="$left" -v b="$budget" 'BEGIN { exit !(l < b) }'; then budget=$left; fi # portable: numbers only
+    secs=$(awk -v m="$minutes" 'BEGIN { s = m * 60; printf "%d", (s < 1 ? 1 : s) }') # portable: numbers only
     wt=$(get -r '.integration.worktree // empty'); [ -d "$wt" ] || wt=$MAIN
     range=$(advisory_range)
     prompt="/$skill Advisory review of run $RUN_ID's integration diff: \`git diff $range\`, in this checkout. The run folder, $RUN_DIR, is there to read. Change no file and commit nothing. Reply with only the review: a numbered Markdown list, one item per finding, or \"No findings.\""

@@ -72,7 +72,7 @@ case "$command" in
       echo "coverage-ratchet: floor set to ${percent%.*}%"
     else
       floor=$(read_floor)
-      if awk -v p="$percent" -v f="$floor" 'BEGIN { exit !(p + 0 < f + 0) }'; then
+      if awk -v p="$percent" -v f="$floor" 'BEGIN { exit !(p + 0 < f + 0) }'; then # portable: numbers only
         echo "coverage-ratchet: $percent% is below the floor of $floor%" >&2
         exit 1
       fi

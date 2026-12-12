@@ -83,3 +83,58 @@ test_a_day_its_month_does_not_have_is_not_a_date() {
     assert_status 1 "$CHECK" check
   done
 }
+
+# #820: the merge gate writes an entry as the CI log names a test; the command
+# may name it in another of Playwright's forms.
+CI_NAME='tests/save.spec.ts:48 Save v3 › loads a v2 save'
+
+test_an_entry_from_a_playwright_log_line_excuses_the_test_in_any_of_its_name_forms() {
+  local name=
+  suite
+  echo "$CI_NAME #12 expires 2026-07-01 flaky" >quarantine.txt
+  for name in "$CI_NAME" \
+    'tests/save.spec.ts Save v3 › loads a v2 save' \
+    'tests/save.spec.ts › Save v3 › loads a v2 save' \
+    'tests/save.spec.ts:51:3 › Save v3 › loads a v2 save' \
+    '[chromium] › tests/save.spec.ts:48:3 › Save v3 › loads a v2 save'; do
+    assert_status 0 "$CHECK" run -- bash suite.sh "$name"
+  done
+  assert_status 1 "$CHECK" run -- bash suite.sh 'tests/save.spec.ts:48 Save v3 › loads a v1 save'
+  assert_status 1 "$CHECK" run -- bash suite.sh 'tests/load.spec.ts:48 Save v3 › loads a v2 save'
+}
+
+# The merge gate cuts a name at 200 bytes and ends it "...".
+test_an_entry_cut_short_by_the_merge_gate_excuses_the_full_name() {
+  local long= cut=
+  suite
+  long=$(printf 'x%.0s' {1..250})
+  cut="${long:0:197}..."
+  echo "a.spec.ts:1 $cut #12 expires 2026-07-01 flaky" >quarantine.txt
+  assert_status 0 "$CHECK" run -- bash suite.sh "a.spec.ts:1 $long"
+  echo 'loads... #12 expires 2026-07-01 flaky' >quarantine.txt
+  assert_status 1 "$CHECK" run -- bash suite.sh 'loads a save'
+}
+
+test_check_with_the_commands_names_reports_an_entry_that_matches_none() {
+  local out=
+  printf 'Listing tests:\n  [chromium] › tests/save.spec.ts:48:3 › Save v3 › loads a v2 save\nTotal: 1 test in 1 file\n' >names.txt
+  echo "$CI_NAME #12 expires 2026-07-01 flaky" >quarantine.txt
+  assert_status 0 "$CHECK" check --names names.txt
+  echo 'tests/save.spec.ts:48 Save v3 › renamed #13 expires 2026-07-01 flaky' >>quarantine.txt
+  assert_status 0 "$CHECK" check
+  out=$("$CHECK" check --names names.txt 2>&1) && fail "an entry that matches nothing passed"
+  assert_contains "$out" "line 2: tests/save.spec.ts:48 Save v3 › renamed (#13) matches no test name in names.txt"
+  assert_not_contains "$out" "line 1:"
+  assert_status 2 "$CHECK" check --names nowhere.txt
+  assert_status 2 "$CHECK" check --names
+}
+
+# The cut can fall inside a character, which reaches the list as U+FFFD.
+test_an_entry_cut_inside_a_character_excuses_the_full_name() {
+  local head=
+  suite
+  head=$(printf 'x%.0s' {1..196})
+  echo "a.spec.ts:1 $head"$'\xef\xbf\xbd'"... #12 expires 2026-07-01 flaky" >quarantine.txt
+  assert_status 0 "$CHECK" run -- bash suite.sh "a.spec.ts:1 $head › loads a save"
+  assert_status 1 "$CHECK" run -- bash suite.sh "a.spec.ts:1 y$head › loads a save"
+}
