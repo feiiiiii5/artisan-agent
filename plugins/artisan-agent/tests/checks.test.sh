@@ -250,6 +250,16 @@ test_c_a_worker_leaves_ci_only_checks_to_ci_and_says_why() {
   assert_eq '["./ksp-build.sh","./e2e.sh"]' "$(printf '%s' "$out" | jq -c .ci_only)"
 }
 
+test_c_a_worker_gives_each_skipped_check_its_own_reason() {
+  mkdir -p p
+  printf '## Checks\n\n- `./unit.sh`: x\n- `./e2e.sh`: x (needs: ci)\n' >p/CODING_STANDARDS.md
+  local out=
+  out=$("$CHECKS" run --worker --dir p --in p) || fail "worker run failed: $out"
+  assert_eq '["./unit.sh: not run here (it is the run'"'"'s suite command: the merge gate runs it, and a worker runs it through worker-suite.sh)","./e2e.sh: runs on CI on the branch (needs: ci; this machine lacks ci)"]' \
+    "$(printf '%s' "$out" | jq -c .not_run)"
+  assert_eq '["./e2e.sh"]' "$(printf '%s' "$out" | jq -c .ci_only)"
+}
+
 test_c_a_lone_check_with_unmet_needs_is_listed_as_ci_only_with_the_reason() {
   mkdir -p p
   printf '## Checks\n\n- `./e2e.sh`: x (needs: ci)\n' >p/CODING_STANDARDS.md
