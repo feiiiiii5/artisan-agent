@@ -679,8 +679,8 @@ test_v_a_bad_verifier_up_wait_is_a_usage_error() {
   assert_contains "$out" "ARTISAN_VERIFIER_UP_SECONDS"
   # A leading zero is whole seconds, not octal: 08 launches as 8 would.
   status=0
-  out=$(ARTISAN_VERIFIER_UP_SECONDS=3008 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 2>&1) || status=$?
-  assert_eq 0 "$status" "ARTISAN_VERIFIER_UP_SECONDS=3008: $out"
+  out=$(ARTISAN_VERIFIER_UP_SECONDS=08 "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 2>&1) || status=$?
+  assert_eq 0 "$status" "ARTISAN_VERIFIER_UP_SECONDS=08: $out"
 }
 
 # Open decisions a verifier names (#230; references/open-decisions.md): the
