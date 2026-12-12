@@ -230,7 +230,7 @@ on:
   push:
 jobs:
   pick:
-    uses: watsonsoft/ci-shared/.github/workflows/runner-picker.yml@v1
+    uses: acme/ci-shared/.github/workflows/runner-picker.yml@v1
   final:
     needs: pick
     runs-on: ubuntu-latest
@@ -259,19 +259,19 @@ jobs:
       - run: ./deploy.sh
   deploy-home:
     environment: production
-    runs-on: Home-WSL
+    runs-on: Build-Pool
     steps:
       - run: ./deploy.sh
   deploy-list:
     environment: production
     runs-on:
       - linux
-      - home-wsl
+      - build-pool
     steps:
       - run: ./deploy.sh
   other:
     environment: production
-    runs-on: home-wsl-arm # never home-wsl
+    runs-on: build-pool-arm # never build-pool
     steps:
       - run: ./deploy.sh
 EOF
@@ -282,7 +282,7 @@ pool_flags() { jq -c '[.flags[] | select(.file == ".github/workflows/deploy.yml"
 
 test_jobs_on_a_pool_label_or_the_runner_picker_named_in_the_runner_rules_are_flagged() {
   seed; pool_workflow
-  team_rules '- Pool label: `home-wsl`' '- Runner picker: `watsonsoft/ci-shared/.github/workflows/runner-picker.yml`'
+  team_rules '- Pool label: `build-pool`' '- Runner picker: `acme/ci-shared/.github/workflows/runner-picker.yml`'
   out=$(show)
   assert_eq '["deploy-home deploy-on-self-hosted","deploy-home fork-prs-on-self-hosted","deploy-list deploy-on-self-hosted","deploy-list fork-prs-on-self-hosted","e2e fork-prs-on-self-hosted","test fork-prs-on-self-hosted"]' "$(pool_flags)"
 }
@@ -296,7 +296,7 @@ test_the_starters_runner_rules_alone_name_no_pool() {
 
 test_the_runner_rules_are_read_from_the_repo_the_config_names() {
   seed; pool_workflow
-  team_rules '- Pool labels: home-wsl, gpu-box'
+  team_rules '- Pool labels: build-pool, gpu-box'
   answers '{"team_org":"team-org","ci_gate_workflow":"ci.yml"}'
   mkdir -p "$P/.artisan-agent"
   echo 'agent_standards_repo: team-org/std' >"$P/.artisan-agent/config.yml"

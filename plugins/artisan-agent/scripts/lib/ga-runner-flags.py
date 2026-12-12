@@ -16,7 +16,7 @@ JSON [{file, job, rule, why, environment?}], one per broken rule:
 A self-hosted job is one whose runs-on has self-hosted, or can land on a pool
 the standards file's ## Runner rules names (#819), on lines of the form
 
-  - Pool label: `home-wsl`          (one or more labels)
+  - Pool label: `build-pool`          (one or more labels)
   - Runner picker: `owner/repo/.github/workflows/runner-picker.yml`
 
 A runner picker's outputs reach a pool, except the one named fallback, also
