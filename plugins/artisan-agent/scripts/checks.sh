@@ -57,10 +57,12 @@
 #       discovered) and says so:
 #         {recorded: false, file, reason, fallback: "no recorded checks
 #          (<reason>): found `a`, `b`", results: [...]}
-#       --worker is for the implementing worker: a recorded check that is the
-#       run's suite command (the command `checks.sh suite` prints, or --suite
-#       CMD when the plan's suite_command differs) is not run: it is the
-#       worker's full suite (worker-suite.sh, #406) and is listed in not_run,
+#       --worker is for the implementing worker: a recorded check that is part
+#       of the run's suite command is not run: it is in the worker's full suite
+#       (worker-suite.sh, #406). Without --suite that is the command `checks.sh
+#       suite` prints, which joins every recorded check (#873), so none runs.
+#       With --suite CMD (when the plan's suite_command differs) it is only the
+#       check equal to CMD. Each one left out is listed in not_run,
 #       "<command>: not run here (it is the run's suite command: the merge
 #       gate runs it, and a worker runs it through worker-suite.sh)". A check ci-only lists is not
 #       run either: it is listed in not_run, "<command>: runs on CI on the
@@ -69,7 +71,7 @@
 #       The merge gate never passes
 #       --worker; the verifier passes it (with --suite) only on a machine whose
 #       merge gate runs on CI (merge-gate.sh), otherwise it runs the suite
-#       too. A check is the suite when its command equals that command exactly.
+#       too.
 #       --leave-ci leaves out only the ci-only checks, listed the same way, and
 #       runs the suite: the verifier's, on a local merge gate.
 #       Each check runs at background priority unless host.json says
@@ -446,7 +448,7 @@ cmd_record() {
 }
 
 cmd_run() {
-  local json= recorded= logs= i=0 t0=0 took=0 rc= cmd= last= results='[]' out= suite= skipped='[]' ci='[]'
+  local json= recorded= logs= i=0 t0=0 took=0 rc= cmd= last= results='[]' out= skipped='[]' ci='[]'
   json=$(recorded_json)
   recorded=$(printf '%s' "$json" | jq -r .recorded)
   local run=()
@@ -460,9 +462,11 @@ EOF
   # Every check runs at this machine's suite priority (#248), read once,
   # before anything else asks the machine (a bad value is refused here).
   if [ -n "${run[*]+x}" ]; then priority_init || exit 1; fi
-  if [ "$WORKER" = 1 ] && [ "$recorded" = true ]; then
-    suite=${SUITE:-$(cmd_suite)}
-  fi
+  # The suite `checks.sh suite` builds joins every recorded check, so without
+  # --suite each of them is part of it (#873). A --suite command is compared
+  # whole: verify.sh passes one and expects every other check to have run.
+  local in_suite=0
+  if [ "$WORKER" = 1 ] && [ "$recorded" = true ] && [ -z "$SUITE" ]; then in_suite=1; fi
   if [ "$WORKER$LEAVE_CI" != 00 ] && [ "$recorded" = true ]; then
     ci=$(ci_only_json "$json")
   fi
@@ -483,7 +487,7 @@ EOF
       skipped=$(printf '%s' "$skipped" | jq -c --arg c "$cmd" --arg w "$where" '. + ["\($c): runs on CI on the branch (\($w))"]')
       continue
     fi
-    if [ -n "$suite" ] && [ "$cmd" = "$suite" ]; then
+    if [ "$in_suite" = 1 ] || { [ "$WORKER" = 1 ] && [ "$cmd" = "$SUITE" ]; }; then
       skipped=$(printf '%s' "$skipped" | jq -c --arg c "$cmd" '. + [$c + ": not run here (it is the run'"'"'s suite command: the merge gate runs it, and a worker runs it through worker-suite.sh)"]')
       continue
     fi
