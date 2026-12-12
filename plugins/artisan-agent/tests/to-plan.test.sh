@@ -416,7 +416,8 @@ test_resolve_scope_refuses_bad_usage() {
 # A graph with experience_steps, ticket 1 citing "Checkout: Pick a plan".
 steps_graph() {
   sample_graph
-  jq '.experience_steps = ["Pick a plan", "Confirm payment"] | .tickets["1"].steps = ["Checkout: Pick a plan"]' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
+  jq '.experience_steps = ["Pick a plan", "Confirm payment"] | .tickets["1"].steps = ["Checkout: Pick a plan"]
+    | .tickets["1", "5"].acceptance += ["A built screenshot of each changed step is captured"]' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
   "$TP" propose --graph "$GRAPH" --budget 6 >"$PLANS"
 }
 
@@ -440,6 +441,24 @@ test_check_passes_when_every_step_is_cited_or_there_is_no_experience_section() {
   jq 'del(.experience_steps)' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
   "$TP" check "$PLANS" --graph "$GRAPH"
   jq '.experience_steps = []' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
+  "$TP" check "$PLANS" --graph "$GRAPH"
+}
+
+# A ticket that cites journey steps needs a built-screenshot criterion, or the
+# judge passes it with no screenshot (#825).
+test_check_flags_a_journey_step_ticket_with_no_built_screenshot_criterion() {
+  steps_graph
+  jq '.tickets["5"].steps = ["Checkout: Confirm payment"] | .tickets["5"].acceptance |= map(select(test("built screenshot") | not))' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
+  local out=""
+  assert_status 1 "$TP" check "$PLANS" --graph "$GRAPH"
+  out=$("$TP" check "$PLANS" --graph "$GRAPH" 2>&1 || true)
+  assert_contains "$out" "## Needs your attention"
+  assert_contains "$out" "| #5 ("
+  assert_not_contains "$out" "| #1 ("
+  assert_contains "$out" "not ready to approve: 1 journey-step ticket(s) with no built-screenshot criterion"
+  assert_contains "$("$TP" render "$PLANS" --graph "$GRAPH")" "no built-screenshot criterion"
+  # The criterion the judge reads (verify.sh), in either spelling, clears it.
+  jq '.tickets["5"].acceptance += ["A Built-Screenshot of each changed step is captured"]' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
   "$TP" check "$PLANS" --graph "$GRAPH"
 }
 
