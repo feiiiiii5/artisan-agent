@@ -17,6 +17,8 @@
 #                                  Each ticket's `Steps:` line is its `steps`; --spec <n> adds the spec's
 #                                  Experience-section changed steps as `experience_steps` (#332): `check`
 #                                  flags, by name, each that no ticket cites, and refuses approval.
+#                                  It also flags, by name, each agent ticket with a `Steps:` line and no
+#                                  built-screenshot criterion (#825), and refuses approval.
 #                                  --rulings <n> (repeatable; the map or spec) adds its `## Rulings` bullets
 #                                  (`- concept: `value``) as `rulings` and keeps each ticket's body (#378):
 #                                  `check` flags a ticket that names a ruled concept and holds none of

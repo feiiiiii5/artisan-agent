@@ -683,6 +683,7 @@ def warnings(plans, graph):
             out.append((describe(tickets, n), "waits on #%s, which is outside these tickets and still open." % ", #".join(ext)))
     out += criteria_missing_warnings(tickets)
     out += step_warnings(tickets, graph)
+    out += screenshot_warnings(tickets)
     out += human_check_warnings(plans, tickets)
     out += merge_gate_warnings(plans, tickets)
     out += proof_warnings(plans, tickets)
@@ -802,6 +803,23 @@ def step_warnings(tickets, graph):
              "The plan can't be approved while this stands." ) for s in step_flags(tickets, graph)]
 
 
+# The pattern verify.sh picks a ticket's built-screenshot criterion by (#333).
+BUILT_SCREENSHOT = re.compile(r"built[- ]screenshot", re.I)
+
+
+def screenshot_warnings(tickets):
+    """Each agent ticket that cites journey steps and has no criterion the judge
+    reads as the built-screenshot one (#825): it would pass with no screenshot."""
+    return [(describe(tickets, n),
+             "cites journey steps (%s) and has no built-screenshot criterion, so the judge would pass it with no "
+             "screenshot. Add one to its `## Acceptance criteria` checklist, such as \"A built screenshot of each "
+             "changed step is captured\", then graph again. The plan can't be approved while this stands."
+             % cell(", ".join(tickets[n]["steps"])))
+            for n in sorted(tickets, key=key)
+            if tickets[n].get("steps") and not human_check_for(tickets, n)
+            and not any(BUILT_SCREENSHOT.search(str(c)) for c in tickets[n].get("acceptance") or [])]
+
+
 def spec_rulings(body):
     """The concrete rulings under a map's or spec's "Rulings" (or "Decisions") heading (#378):
     each bullet `concept: value`, the concept with bold and links dropped, the
@@ -856,13 +874,14 @@ def check(plans, graph):
     validate(plans, graph)
     missing = criteria_missing_warnings(graph_tickets(graph))
     steps = step_warnings(graph_tickets(graph), graph)
+    shots = screenshot_warnings(graph_tickets(graph))
     rulings = ruling_warnings(graph_tickets(graph), graph)
     person = human_check_warnings(plans, graph_tickets(graph))
     gate = merge_gate_warnings(plans, graph_tickets(graph))
     proof = proof_warnings(plans, graph_tickets(graph))
-    if missing or person or gate or steps or rulings or proof:
+    if missing or person or gate or steps or shots or rulings or proof:
         print("\n".join(["## Needs your attention", "", "| About | Problem |", "|---|---|"]
-                        + ["| %s | %s |" % (cell(a), cell(b)) for a, b in missing + steps + rulings + person + gate + proof]))
+                        + ["| %s | %s |" % (cell(a), cell(b)) for a, b in missing + steps + shots + rulings + person + gate + proof]))
         why = []
         if missing:
             why.append("%d ticket(s) with no readable acceptance criteria; add a checklist to each "
@@ -870,6 +889,9 @@ def check(plans, graph):
         if steps:
             why.append("%d changed journey step(s) no ticket cites; add each to a ticket's Steps line "
                        "and graph again, or write a ticket for it" % len(steps))
+        if shots:
+            why.append("%d journey-step ticket(s) with no built-screenshot criterion; add one to each "
+                       "and graph again" % len(shots))
         if rulings:
             why.append("%d ticket(s) name a ruling without its ruled value; write the value into each "
                        "ticket and graph again" % len(rulings))
