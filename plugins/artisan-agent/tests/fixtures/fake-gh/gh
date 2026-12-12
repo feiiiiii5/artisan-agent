@@ -39,7 +39,10 @@
 #   gh pr view <n|url> [-R repo] --json state,mergeCommit [-q filter]
 #                         from pr-<n>.json: state (OPEN unless the file says otherwise) and
 #                         mergeCommit {oid}; a test merges a PR by setting state and merge_oid
-#   gh pr merge <n|url> [-R repo] --merge
+#   gh pr checks <n|url> [-R repo] --json name,bucket
+#                         one line of pr-checks-<n> (a JSON array) per call, the last one repeated;
+#                         with no file, "no checks reported" (exit 1)
+#   gh pr merge <n|url> [-R repo] --merge [--match-head-commit S]
 #                         sets state MERGED in pr-<n>.json; refused (exit 1) with the text of
 #                         pr-merge-fail-<n> when the test wrote one, or when its base branch was deleted
 #   gh pr edit <n|url> [-R repo] --base B
@@ -509,7 +512,7 @@ case "${1:-} ${2:-}" in
       esac
     done
     [ -f "$FAKE_GH_DIR/pr-$n.json" ] || { echo "gh: no pull request #$n (HTTP 404)" >&2; exit 1; }
-    out=$(jq -c '{state: (.state // "OPEN"), mergeCommit: (if .merge_oid then {oid: .merge_oid} else null end)}' "$FAKE_GH_DIR/pr-$n.json")
+    out=$(jq -c '{state: (.state // "OPEN"), headRefOid: "headsha-\(.number)", mergeCommit: (if .merge_oid then {oid: .merge_oid} else null end)}' "$FAKE_GH_DIR/pr-$n.json")
     if [ -n "$filter" ]; then printf '%s' "$out" | jq -r "$filter"; else printf '%s\n' "$out"; fi ;;
   "pr merge"|"pr edit")
     sub=$2
@@ -519,6 +522,7 @@ case "${1:-} ${2:-}" in
       case "$1" in
         -R|--repo) check_repo "$2"; shift 2 ;;
         --merge) shift ;;
+        --match-head-commit) shift 2 ;;
         --base) base=$2; shift 2 ;;
         -*) echo "gh (fake): pr $sub: unsupported: $1" >&2; exit 1 ;;
         *) n=${1##*/}; shift ;;
@@ -536,6 +540,13 @@ case "${1:-} ${2:-}" in
       echo "gh: pull request #$n is closed: its base branch was deleted" >&2; exit 1
     fi
     jq '.state = "MERGED" | .merge_oid = "abc123"' "$f" >"$f.tmp" && mv "$f.tmp" "$f" ;;
+  "pr checks")
+    n=${3##*/}
+    f="$FAKE_GH_DIR/pr-checks-$n"
+    [ -s "$f" ] || { echo "no checks reported" >&2; exit 1; }
+    head -n 1 "$f"
+    # One line per call; the last one stays.
+    [ "$(wc -l <"$f")" -le 1 ] || { tail -n +2 "$f" >"$f.tmp" && mv "$f.tmp" "$f"; } ;;
   "pr list")
     shift 2
     search= filter=
@@ -601,7 +612,7 @@ case "${1:-} ${2:-}" in
         + {jobs: $j}' >"$FAKE_GH_DIR/run-$id.json" ;;
   "run list")
     shift 2
-    wf= br= ev= limit=20 filter=
+    wf= br= ev= limit=20 filter= commit=
     while [ $# -gt 0 ]; do
       case "$1" in
         -R|--repo) check_repo "$2"; shift 2 ;;
@@ -609,6 +620,7 @@ case "${1:-} ${2:-}" in
         --branch|-b) br=$2; shift 2 ;;
         --event|-e) ev=$2; shift 2 ;;
         --limit|-L) limit=$2; shift 2 ;;
+        --commit|-c) commit=$2; shift 2 ;;
         --json) shift 2 ;;
         -q|--jq) filter=$2; shift 2 ;;
         *) echo "gh (fake): run list: unsupported: $1" >&2; exit 1 ;;
@@ -621,8 +633,8 @@ case "${1:-} ${2:-}" in
       if [ "$lc" -ge "$(cat "$FAKE_GH_DIR/ci-list-blank-after")" ]; then echo '[]'; exit 0; fi
     fi
     out=$(for f in "$FAKE_GH_DIR"/run-*.json; do [ -f "$f" ] || continue; cat "$f"; done \
-      | jq -sc --arg wf "$wf" --arg br "$br" --arg ev "$ev" --argjson l "$limit" '
-          map(select(($wf == "" or .workflowName == $wf) and ($br == "" or .headBranch == $br) and ($ev == "" or .event == $ev)) | del(.jobs))
+      | jq -sc --arg wf "$wf" --arg br "$br" --arg ev "$ev" --argjson l "$limit" --arg c "$commit" '
+          map(select(($c == "" or .headSha == $c) and ($wf == "" or .workflowName == $wf) and ($br == "" or .headBranch == $br) and ($ev == "" or .event == $ev)) | del(.jobs))
           | sort_by(.databaseId) | reverse | .[:$l]')
     # ci-list-late "ID N": run ID is not listed yet for the first N lists after its dispatch.
     if [ -s "$FAKE_GH_DIR/ci-list-late" ]; then
