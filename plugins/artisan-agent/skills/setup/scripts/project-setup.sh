@@ -253,7 +253,11 @@ selection_scan() {
     suite=$(cd "$m" && "$ROOT/scripts/checks.sh" suite 2>/dev/null | head -n 1) || suite=
     case "$suite" in
       '') draft= ;;
-      *run.sh*) draft="$(printf '%s' "$suite" | sed -E 's#^(.*run\.sh).*$#\1#') --files {tests}" ;;
+      *run.sh*)
+        # The suite's parallel flags stay (#883): those of the last run.sh, up to a shell operator.
+        v=${suite##*run.sh}
+        v=$(printf '%s' "${v%%[;&|)]*}" | grep -oE '(^| )(-j|--jobs|-n) +[0-9]+' | tr -d '\n') || v=
+        draft="$(printf '%s' "$suite" | sed -E 's#^(.*run\.sh).*$#\1#')$v --files {tests}" ;;
       'npm test'*|'npm run test'*) draft="$suite -- {tests}" ;;
       'yarn test'*|'pnpm test'*|*jest*|*vitest*|*pytest*) draft="$suite {tests}" ;;
       *) draft= ;;
