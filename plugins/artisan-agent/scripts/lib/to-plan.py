@@ -807,14 +807,28 @@ def step_warnings(tickets, graph):
 BUILT_SCREENSHOT = re.compile(r"built[- ]screenshot", re.I)
 
 
+def screenshot_advice(ticket):
+    """What to add and where, from graph's acceptance_source. A new list
+    replaces the criteria the ticket has, so the line joins theirs (#897)."""
+    line = "\"A built screenshot of each changed step is captured\""
+    source = ticket.get("acceptance_source")
+    if not source:
+        return "Add a line such as %s to a `## Acceptance criteria` checklist in its body." % line
+    add = "Add a line such as %s to the list its criteria are already in." % line
+    if source == "body":
+        return add + " That list is in the body; start no new `## Acceptance criteria` section, which would replace it."
+    where = "" if source == "comment" else " (%s)" % source
+    return (add + " That list is in its triage comment%s, not the body. A checklist in the body would replace "
+            "every criterion in the comment." % where)
+
+
 def screenshot_warnings(tickets):
     """Each agent ticket that cites journey steps and has no criterion the judge
     reads as the built-screenshot one (#825): it would pass with no screenshot."""
     return [(describe(tickets, n),
              "cites journey steps (%s) and has no built-screenshot criterion, so the judge would pass it with no "
-             "screenshot. Add one to its `## Acceptance criteria` checklist, such as \"A built screenshot of each "
-             "changed step is captured\", then graph again. The plan can't be approved while this stands."
-             % cell(", ".join(tickets[n]["steps"])))
+             "screenshot. %s Then graph again. The plan can't be approved while this stands."
+             % (cell(", ".join(tickets[n]["steps"])), screenshot_advice(tickets[n])))
             for n in sorted(tickets, key=key)
             if tickets[n].get("steps") and not human_check_for(tickets, n)
             and not any(BUILT_SCREENSHOT.search(str(c)) for c in tickets[n].get("acceptance") or [])]
@@ -964,9 +978,9 @@ def main(argv):
         plans = add_overrides(load(path), graph_tickets(graph), json.loads(rest[2]))
         save(path, plans)
     elif cmd == "flags":
-        # stdin {"tickets", "human_check_overrides"?, "merge_gate_overrides"?}:
-        # the open flags, {human_check_flags, merge_gate_flags, running_app_flags,
-        # undeclared_dependency_flags} (plan.sh build).
+        # stdin {"tickets", "human_check_overrides"?, "merge_gate_overrides"?,
+        # "proof_overrides"?}: the open flags, {human_check_flags, merge_gate_flags,
+        # proof_flags, running_app_flags, undeclared_dependency_flags} (plan.sh build).
         data = json.load(sys.stdin)
         tickets = {str(n).lstrip("#"): t for n, t in (data.get("tickets") or {}).items()}
         try:
@@ -977,11 +991,12 @@ def main(argv):
             raise Refusal("running_app_phrases must be a list of phrases")
         print(json.dumps({"human_check_flags": human_check_flags(tickets, data.get("human_check_overrides")),
                           "merge_gate_flags": merge_gate_flags(tickets, data.get("merge_gate_overrides")),
+                          "proof_flags": proof_flags(tickets, data.get("proof_overrides")),
                           "running_app_flags": running_app_flags(tickets, [str(x) for x in app if str(x).strip()]),
                           "undeclared_dependency_flags": undeclared_dependency_flags(tickets)}))
     elif cmd == "overrides":
         # stdin {"tickets"}, argv overrides.json: checked overrides,
-        # {human_check_overrides, merge_gate_overrides} (plan.sh build).
+        # {human_check_overrides, merge_gate_overrides, proof_overrides} (plan.sh build).
         data = json.load(sys.stdin)
         tickets = {str(n).lstrip("#"): t for n, t in (data.get("tickets") or {}).items()}
         ov = add_overrides({}, tickets, json.loads(rest[0]))

@@ -7,6 +7,7 @@
 #                 [--standards FILE] [--set key=value]...
 #                 [--override-human-check <ticket> "<criterion>" --why TEXT]...
 #                 [--override-merge-gate <ticket> "<criterion>" --why TEXT]...
+#                 [--override-proof <ticket> "<criterion>" --why TEXT]...
 #                 [--override-open-decision <ticket> --why TEXT]...
 #                                 print the plan (JSON) for state.sh init
 #   plan.sh drop --draft FILE <ticket>
@@ -87,6 +88,14 @@
 #                  or override it:
 #   merge_gate_overrides  [{ticket, criterion, why}], one per
 #                  --override-merge-gate, the Artisan's reason recorded
+#   proof_flags    each criterion with a time limit, a repeat count or a load
+#                  condition that names no proof command (#815, #886; the rule
+#                  to-plan.sh check uses, lib/to-plan.py proof_flags): [{ticket,
+#                  criterion, measures}]. While one stands the plan is not
+#                  approvable: name the command in the ticket or relax the
+#                  criterion and rebuild, or override it:
+#   proof_overrides  [{ticket, criterion, why}], one per --override-proof, the
+#                  Artisan's reason recorded
 #   open_decision_flags  each open decision the draft's optional
 #                  `open_decisions` [{ticket, case, harm, recommendation}]
 #                  records (references/open-decisions.md; the case is
@@ -211,7 +220,7 @@ cmd_build() {
         [ $# -ge 2 ] || usage
         case "$2" in *=*) ;; *) die "--set needs key=value, got $2" ;; esac
         sets+=("$2"); shift 2 ;;
-      --override-human-check|--override-merge-gate)
+      --override-human-check|--override-merge-gate|--override-proof)
         [ $# -ge 3 ] || usage
         overrides=$(jq -c --arg k "${1#--override-}" --arg t "$2" --arg c "$3" '. + [{kind: $k, ticket: ($t | ltrimstr("#")), criterion: $c, why: ""}]' <<<"$overrides")
         shift 3 ;;
@@ -221,7 +230,7 @@ cmd_build() {
         shift 2 ;;
       --why)
         [ $# -ge 2 ] || usage
-        [ "$(jq length <<<"$overrides")" -gt 0 ] || die "--why follows the --override-human-check, --override-merge-gate or --override-open-decision it gives the reason for"
+        [ "$(jq length <<<"$overrides")" -gt 0 ] || die "--why follows the --override-human-check, --override-merge-gate, --override-proof or --override-open-decision it gives the reason for"
         overrides=$(jq -c --arg w "$2" '.[-1].why = $w' <<<"$overrides")
         shift 2 ;;
       *) usage ;;
@@ -399,7 +408,7 @@ cmd_build() {
       | if ($c.criteria | length) == 0 and (.tickets[$t].ticket_path // "") == "" then .tickets[$t].criteria_unread = true else . end')
   done < <(printf '%s' "$out" | jq -r '.tickets | to_entries[] | select((.value.human_check_for // null) == null) | .key')
   if [ -n "$unchecked" ]; then
-    printf 'plan.sh: could not read the issue for %s: those tickets'"'"' criteria were not checked for Human check or merge-gate flags\n' "$unchecked" >&2
+    printf 'plan.sh: could not read the issue for %s: those tickets'"'"' criteria were not checked for Human check, merge-gate or proof-command flags\n' "$unchecked" >&2
   fi
   # A ticket that still has no criteria (neither the draft, the body nor an
   # Agent Brief comment gave any) can't be verified: the plan isn't approvable.
@@ -456,8 +465,9 @@ cmd_build() {
   fi
   overrides=$(jq -c '[.[] | select(.kind != "open-decision")]' <<<"$overrides")
   # Agent criteria that need a person (references/human-checks.md), or CI, a
-  # PR or the full suite (#213), less the Artisan's overrides.
-  ov='{"human_check_overrides": [], "merge_gate_overrides": []}'
+  # PR or the full suite (#213), or a measurement with no proof command (#815),
+  # less the Artisan's overrides.
+  ov='{"human_check_overrides": [], "merge_gate_overrides": [], "proof_overrides": []}'
   if [ "$(jq length <<<"$overrides")" -gt 0 ]; then
     ov=$(printf '%s' "$out" | python3 -I "$SCRIPT_DIR/lib/to-plan.py" overrides "$overrides" 2>&1) \
       || die "$(printf '%s' "$ov" | sed 's/^to-plan: //')"
@@ -650,7 +660,7 @@ cmd_render() {
         "",
         (if .delay_minutes > 0 then "Building this by hand delays the run\(if .on_critical_path then " (it is on the critical path)" else " (its hands-on time exceeds its slack)" end): the run finishes about \(.delay_minutes) minutes later, and \(.dependents | map(ticket(.)) | join(", ") | if . == "" then "nothing" else . end) waits for it. Confirm the delay, or choose a ticket off the critical path." else "\(if .on_critical_path then "On the critical path, but no delay is expected" else "Off the critical path" end): the run is not delayed. It is held without dispatch, built in its own worktree, and goes through the same verifier, suite and merge as a worker'"'"'s ticket." end),
         "" end),
-      ( if (($p.human_check_flags // []) + ($p.open_decision_flags // [])) == [] and $p.worktree_setup_warning == null
+      ( if (($p.human_check_flags // []) + ($p.open_decision_flags // []) + ($p.proof_flags // [])) == [] and $p.worktree_setup_warning == null
               and ($p.shared_folder_warnings // []) == [] and ($p.local_gate_skipped_checks // []) == [] and ($p.unrunnable_checks // []) == [] then empty
         else "### Needs your attention" end ),
       ( ($p.unrunnable_checks // [])[]
@@ -668,6 +678,13 @@ cmd_render() {
         ( .[] | "| \(ticket(.ticket)) (\($p.tickets[.ticket].title // "untitled")) | \(.criterion) | \"\(.phrase)\"\(if .after_merge == true then " (measured after merge)" else "" end) |" ),
         "",
         "An agent can'"'"'t show these, so the verifier could never pass them. Split each into a Human check (`to-plan.sh split-human-check`), or override it with a reason (`--override-human-check <ticket> \"<criterion>\" --why ...` on the build). Not approvable while one stands.",
+        "" end ),
+      ( ($p.proof_flags // []) | if length == 0 then empty else
+        "| Ticket | Criterion | Sets, with no proof command |",
+        "|---|---|---|",
+        ( .[] | "| \(ticket(.ticket)) (\($p.tickets[.ticket].title // "untitled")) | \(.criterion) | \(.measures) |" ),
+        "",
+        "A measured criterion is met only by measuring, so it names the command that proves it in backticks (`references/human-checks.md`, \"Proof-command flags\"). Name one or relax the criterion (in the ticket, then rebuild), or override it with a reason (`--override-proof <ticket> \"<criterion>\" --why ...` on the build). Not approvable while one stands.",
         "" end ),
       ( ($p.shared_folder_warnings // []) | if length == 0 then empty else
         ( .[] | "**`\(.entry)` is listed by \(.tickets | map(ticket(.)) | join(", ")).** A folder overlaps every file under it, so these tickets are treated as touching the same files and run one at a time. Name the specific files each one changes to let them share a wave. A warning only: it does not block approval.",
@@ -730,6 +747,12 @@ cmd_render() {
         "| Ticket | Criterion kept for the verifier | Why |",
         "|---|---|---|",
         ( .[] | "| \(ticket(.ticket)) | \(.criterion) | \(.why) |" ),
+        "" end ),
+      ( ($p.proof_overrides // []) | if length == 0 then empty else
+        "### Proof-command overrides",
+        "| Ticket | Criterion kept with no proof command | Why |",
+        "|---|---|---|",
+        ( .[] | "| \(ticket(.ticket)) (\($p.tickets[.ticket].title // "untitled")) | \(.criterion) | \(.why) |" ),
         "" end ),
       "Total estimate: \($p.estimate_usd | money). Budget (estimate + \($p.config.overrun_allowance_percent)% overrun allowance): \($p.budget_usd | money).",
       "Max Agents: \($p.max_agents). Gates: \(if ($p.gates // []) == [] then "none" else ($p.gates | map(tojson) | join(", ")) end).",
@@ -803,6 +826,7 @@ cmd_render() {
        elif ($p.open_decision_flags // []) != [] then "Not approvable yet: \($p.open_decision_flags | length) open decision(s) (above)."
        elif ($p.human_check_flags // []) != [] then "Not approvable yet: \($p.human_check_flags | length) criteria need a person (above)."
        elif ($p.merge_gate_flags // []) != [] then "Not approvable yet: \($p.merge_gate_flags | length) criteria the merge gate already checks (above)."
+       elif ($p.proof_flags // []) != [] then "Not approvable yet: \($p.proof_flags | length) measured criteria name no proof command (above)."
        else "Approve as shown, or name any number to change for this run only." end)
   ' "$plan"
 }
