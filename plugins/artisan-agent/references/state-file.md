@@ -330,6 +330,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - and `resumed` (`wave`) for the run as a whole
 - `dispatch-refused` (`ticket`, `wave`, `exit`: a dispatch of a dispatchable ticket failed and left it queued, #824)
 - `orchestrator-exit` (`id`, `attempt`, `wave`, `cause`, `tickets`, `detail`, `restarts`: an orchestrator exited without finishing its wave and a decision was queued, #171)
+- `relaunch` (`id`, `attempt`, `wave`, `why`, `tickets`: `wave.sh relaunch` stopped that orchestrator at a safe point, #910; its exit is clean (`exit.relaunch: {why, at}`), counts no restart, and the next one is named ` (relaunched)`; `tickets` are those it left unfinished, which the relaunched one carries on)
 - `orchestrator-restart` (`id`, `attempt`, `wave`, `cause`, `tickets`, `detail`, `restart`, `cap`: an orchestrator exited without finishing its wave and was restarted without a decision, #707; `wave.sh report` counts the wave's as `restarts`)
 - and `handoff` (`id`, `attempt`, `wave`, `reason`, `percent`)
 - `handoff-failed` (`id`, `attempt`: the next orchestrator didn't launch, the hand-off record was taken back)

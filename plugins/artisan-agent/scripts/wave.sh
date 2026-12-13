@@ -50,6 +50,23 @@
 #       preflight-failed event logged, and the reason and the log's last
 #       lines on stderr. A host that doesn't answer, or no recorded checks,
 #       is no refusal.
+#   wave.sh relaunch <run-dir> [--why W]
+#       the Run chat stops the running orchestrator at its next safe point
+#       and launches the wave again on the plugin it has loaded (#910): to
+#       move a run onto a new plugin version, or to make the orchestrator act
+#       on something it missed. It writes relaunch.json in the run folder,
+#       waits until no wave.sh merge or resolved is running (the merge hold,
+#       merge.hold), no conflict waits on this orchestrator's resolution
+#       (resolve.outcome pending; the hold stays free so resolved can finish
+#       it) and no local merge gate runs (a detached CI gate may keep
+#       running), stops the orchestrator's runner, waits for its exit and
+#       runs this script's launch. The exit is judged clean (exit.relaunch, a
+#       relaunch event): no restart is counted and no decision queued. The
+#       new orchestrator is named "(relaunched)" and told to dispatch the
+#       pending urgent tickets (lever.sh pending) before anything else.
+#       6: no orchestrator is running. 3: the safe point or the exit did not
+#       come within ARTISAN_RELAUNCH_WAIT seconds (default 3600). Otherwise
+#       launch's own codes and output.
 #   wave.sh wait <run-dir> [--timeout SECONDS]
 #       block until the last orchestrator has ended (default at most 6600
 #       seconds, then 3: wait again), then print "orchestrator: <state>". The
@@ -271,10 +288,15 @@
 #                           merge gate's outcome while they wait (default 0.5;
 #                           tests set it shorter)
 #   ARTISAN_WAIT_INTERVAL   seconds between wave.sh wait's looks (default 5)
+#   ARTISAN_MERGE_HOLD_WAIT seconds merge and resolved wait for a relaunch's
+#                           merge hold before exiting 3 (default 90)
+#   ARTISAN_RELAUNCH_WAIT   seconds relaunch waits for the safe point, and
+#                           again for the exit (default 3600)
 #
 # Exit status: 0 ok, 1 error, 2 usage, 3 lock held or an orchestrator still
-# running, 4 outside the scope, 5 a blocker not merged, 6 merge refused or
-# conflicted, or a worktree_setup failure (dispatch, start), 7 suite red,
+# running (relaunch: no safe point or exit in time; merge, resolved: a
+# relaunch held the merge hold), 4 outside the scope, 5 a blocker not
+# merged, 6 merge refused or conflicted, or a worktree_setup failure (dispatch, start), 7 suite red,
 # 8 worker still running, 9 no free slot, 10 expected files overlap,
 # 11 conflict awaiting its one resolution try,
 # 12 the run is halted, 13 not verified, 15 the login would expire mid-run,
@@ -320,6 +342,8 @@ usage() { state_usage "$0"; }
 die() { state_die 1 "wave.sh: $*"; }
 
 MERGE_POLL_SECONDS=${ARTISAN_MERGE_POLL_SECONDS:-0.5}
+# How long merge and resolved wait for the merge hold a relaunch holds (#910).
+MERGE_HOLD_WAIT=${ARTISAN_MERGE_HOLD_WAIT:-90}
 case "$MERGE_POLL_SECONDS" in   # a number of seconds: digits, then at most one . and digits
   ''|.*|*.|*.*.*|*[!0-9.]*)
     state_die 2 "wave.sh: ARTISAN_MERGE_POLL_SECONDS must be a number of seconds, got: $MERGE_POLL_SECONDS" ;;
@@ -452,11 +476,12 @@ exit_cause() { # classification
 # launch, #184); the "not judged yet" test is made again inside the locked
 # write, so whichever comes second changes nothing: one decision, one event.
 check_orchestrator_exit() { # id attempt wave classification
-  local code="" cause="" cap=""
+  local code="" cause="" cap="" rl=""
   orchestrator_unjudged "$1" "$2" || return 0
   code=$(jq -r '.exit_code // "none"' "${EXIT_RECORD:-$RUN_DIR/results/$1.$2.exit.json}" 2>/dev/null || echo none)
   cause=$(exit_cause "$4")
   cap=$(orchestrator_config | jq '.orchestrator_restarts') || exit 1
+  rl=$(relaunch_request "$1" "$2")
   apply '
     (.orchestrators | map(.id == $id and .attempt == $a) | index(true)) as $i
     | if $i == null or .orchestrators[$i].exit != null or .orchestrators[$i].handoff != null then . else
@@ -479,7 +504,12 @@ check_orchestrator_exit() { # id attempt wave classification
        else "" end) as $c
     | (.orchestrators | map(.id == $id and .attempt == $a) | index(true)) as $i
     | ([.events[]? | select(.event == "orchestrator-restart" and .wave == $w)] | length) as $restarts
-    | if $c == "" then .orchestrators[$i].exit = ({clean: true, at: $now} + (if $s.ci_park != null then {parked: "ci", why: $s.ci_park.why} else {} end))
+    | if $rl != null then
+        # Stopped by wave.sh relaunch (#910): a clean exit, no restart, no decision.
+        .orchestrators[$i].exit = ({clean: true, relaunch: {why: $rl.why, at: $rl.at}, at: $now}
+          + (if $s.ci_park != null then {parked: "ci", why: $s.ci_park.why} else {} end))
+        | event({event: "relaunch", id: $id, attempt: $a, wave: $w, why: $rl.why, tickets: ($u | map(.ticket))}; $now)
+      elif $c == "" then .orchestrators[$i].exit = ({clean: true, at: $now} + (if $s.ci_park != null then {parked: "ci", why: $s.ci_park.why} else {} end))
       else
         ($u | map(.ticket)) as $ts
         | ("\($id) attempt \($a) ended \($cls) (exit code \($code))"
@@ -502,7 +532,16 @@ check_orchestrator_exit() { # id attempt wave classification
         | event({event: "orchestrator-exit", id: $id, attempt: $a, wave: $w, cause: $c, tickets: $ts, detail: $detail, restarts: $restarts}; $now)
         end
       end end' --arg id "$1" --argjson a "$2" --argjson w "$3" --arg cls "$4" --arg code "$code" --arg cause "$cause" \
-    --argjson cap "$cap"
+    --argjson cap "$cap" --argjson rl "$rl"
+}
+
+# relaunch_request id attempt: the relaunch request (relaunch.json in the run
+# folder, written by wave.sh relaunch before it stops the orchestrator) as
+# JSON when it names this orchestrator, else null.
+relaunch_request() {
+  local r=""
+  r=$(jq -c --arg id "$1" --argjson a "$2" 'select(.id == $id and .attempt == $a)' "$RUN_DIR/relaunch.json" 2>/dev/null) || r=""
+  printf '%s\n' "${r:-null}"
 }
 
 # orchestrator_unjudged id attempt: the orchestrator is recorded, its exit not
@@ -945,6 +984,8 @@ $(jq -r .tail <<<"$pre")"
   if [ "$attempt" -gt 1 ]; then
     if [ "$(get --argjson w "$wave" '[(.orchestrators // [])[] | select(.wave == $w)] | last | .handoff != null')" = true ]; then
       again=" (handoff $(get --argjson w "$wave" '[(.orchestrators // [])[] | select(.wave == $w and .handoff != null)] | length'))"
+    elif [ "$(get --argjson w "$wave" '[(.orchestrators // [])[] | select(.wave == $w)] | last | .exit.relaunch != null')" = true ]; then
+      again=" (relaunched)"
     else
       again=" (resumed)"
     fi
@@ -963,7 +1004,11 @@ Wave $wave of $(run_label): you are its orchestrator. Follow $PLUGIN_DIR/skills/
 EOF
   if [ "$attempt" -gt 1 ]; then
     printf -- '- An earlier orchestrator for this wave %s. Carry the same wave on from the state file: reconcile first.\n' \
-      "$(get '(.orchestrators | last | .handoff) as $h | if $h then "handed off to you (\($h.reason))" else "ended without finishing" end')" >>"$prompt"
+      "$(get '(.orchestrators | last) as $o | if $o.handoff then "handed off to you (\($o.handoff.reason))" elif $o.exit.relaunch then "was relaunched by the Run chat (\($o.exit.relaunch.why))" else "ended without finishing" end')" >>"$prompt"
+    # A relaunch is often the Artisan steering round something the last one
+    # missed (#910): urgent tickets go out before anything else.
+    [ "$(get '(.orchestrators | last | .exit.relaunch) != null')" = false ] \
+      || printf -- '- Before anything else, run %s/lever.sh pending %s and dispatch each urgent ticket it lists.\n' "$SCRIPT_DIR" "$RUN_DIR" >>"$prompt"
   fi
 
   # Guardrails are read at the point of use: fetch the team, product and
@@ -1849,6 +1894,7 @@ MERGE_K= MERGE_K_FOR=
 cmd_merge() {
   local mbatch=""
   open_run "${1:-}" mbatch MERGE_CI_GATE MERGE_GATE -- '[(.merge_batch != null), (.ci_gate != null), (.merge_gate != null)]'
+  merge_hold_take "$MERGE_HOLD_WAIT" || state_die 3 "wave.sh: a relaunch holds the merge (merge.hold); merge again once the orchestrator is relaunched"
   [ -n "$RUN_EXTRA" ] || { mbatch=$(get '.merge_batch != null'); MERGE_CI_GATE= MERGE_GATE=; }
   shift
   # The tickets named, each once, in order: a list in the shell, made JSON
@@ -3165,6 +3211,7 @@ abandon_pending_resolution() { # integration worktree
 
 cmd_resolved() {
   open_run "${1:-}"
+  merge_hold_take "$MERGE_HOLD_WAIT" || state_die 3 "wave.sh: a relaunch holds the merge (merge.hold); run resolved again once the orchestrator is relaunched"
   local t="${2:-}" gave_up= wait=$DEFAULT_GATE_WAIT_SECONDS
   [ -n "$t" ] || usage
   shift 2
@@ -3278,6 +3325,118 @@ cmd_park_idle() {
   [ "$idle" = true ] || { echo "not idle"; return 1; }
   toverify=$(get -r "$STATE_JQ_DEFS"'[.tickets | to_entries[] | select(.value.status == "returned" and (.value | verified_pass | not)) | "#" + .key] | join(", ")')
   echo "idle: parked on CI ($(get -r '.ci_park.why')); verify ${toverify:-nothing}, then report and exit"
+}
+
+# ------------------------------------------------------------ relaunch
+
+# The merge hold (#910): merge.hold in the run folder, a directory holding the
+# pid of the wave.sh merge or resolved that runs, so a relaunch never stops
+# the orchestrator mid-merge. wave.sh relaunch takes it too: a merge the
+# orchestrator starts while a relaunch holds it waits, and is stopped with the
+# orchestrator before it merges anything. mkdir is the atomic step; a hold
+# whose pid is gone is taken over. Freed when the command exits.
+MERGE_HOLD_TAKEN=
+merge_hold_take() { # seconds -> 0 taken, 1 still held after them
+  local hold="$RUN_DIR/merge.hold" i=0 pid=""
+  while ! mkdir "$hold" 2>/dev/null; do
+    pid=$(cat "$hold/pid" 2>/dev/null || true)
+    if [ -n "$pid" ] && ! state_pid_alive "$pid"; then rm -rf "$hold"; continue; fi
+    [ "$i" -lt $(($1 * 10)) ] || return 1
+    sleep 0.1
+    i=$((i + 1))
+  done
+  echo "$$" >"$hold/pid"
+  MERGE_HOLD_TAKEN=1
+  # State writes put this trap back after their lock's own (state_lock).
+  STATE_OUTER_TRAP='merge_hold_release'
+  trap "$STATE_OUTER_TRAP" EXIT
+}
+merge_hold_release() {
+  [ -z "$MERGE_HOLD_TAKEN" ] || rm -rf "$RUN_DIR/merge.hold"
+  MERGE_HOLD_TAKEN=
+}
+
+# A local merge gate still running: a relaunch waits for it (a CI gate runs
+# detached on its own and may keep running; the next orchestrator finishes it).
+local_gate_running() {
+  [ "$(get '.merge_gate != null and .merge_gate.mode != "ci"')" = true ] && gate_alive
+}
+
+# A conflict wave.sh merge left in progress (exit 11) that resolved has not
+# yet finished: the merge is still under way in the integration worktree.
+# Only the running orchestrator's count: one an earlier orchestrator left
+# behind has no session to finish it, and the next merge abandons it.
+resolution_pending() {
+  [ "$(get '(.orchestrators // [] | last | .launched_at // 0) as $since
+    | [.tickets[] | select(.resolve.outcome? == "pending" and .resolve.at >= $since)] | length > 0')" = true ]
+}
+
+cmd_relaunch() {
+  open_run "${1:-}"
+  shift
+  local why="the Run chat relaunched it" wait_s=${ARTISAN_RELAUNCH_WAIT:-3600} last="" id="" attempt="" wave="" pid="" i=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --why) [ $# -ge 2 ] || usage; why=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  last=$(last_orchestrator)
+  [ -n "$last" ] || state_die 6 "wave.sh: no orchestrator has been launched; use wave.sh launch"
+  set -- $last
+  id=$1 attempt=$2 wave=$3 pid=$4
+  case "$(orchestrator_state "$id" "$attempt")" in
+    running*) ;;
+    *) state_die 6 "wave.sh: the orchestrator for wave $wave is not running; use wave.sh launch" ;;
+  esac
+  # The request first, so whoever judges the exit finds it.
+  jq -n --arg id "$id" --argjson a "$attempt" --arg why "$why" --argjson now "$(state_now)" \
+    '{id: $id, attempt: $a, why: $why, at: $now}' >"$RUN_DIR/.relaunch.json.tmp.$$"
+  mv "$RUN_DIR/.relaunch.json.tmp.$$" "$RUN_DIR/relaunch.json"
+  # The safe point: no wave.sh merge or resolved running, no conflict left
+  # pending for /artisan-agent:resolve-conflicts, no local gate. The hold is
+  # let go while one is unfinished, so the orchestrator's resolved can finish it.
+  echo "wave.sh: relaunch: waiting for the orchestrator's safe point (no merge in progress)" >&2
+  local busy=""
+  while :; do
+    if merge_hold_take 0; then
+      if resolution_pending; then busy="a pending conflict resolution"
+      elif local_gate_running; then busy="the local merge gate"
+      else break
+      fi
+      merge_hold_release
+    else
+      busy="a merge"
+    fi
+    [ "$i" -lt $((wait_s * 10)) ] || relaunch_abandon "$busy held on for ${wait_s}s"
+    sleep 0.1
+    i=$((i + 1))
+  done
+  # Its runner stops the session, writes the exit record and judges the exit
+  # (clean, from relaunch.json) in its exit hook, then frees the lock.
+  ! state_is_uint "$pid" || kill -TERM "$pid" 2>/dev/null || true
+  i=0
+  while { [ ! -f "$RUN_DIR/results/$id.$attempt.exit.json" ] || { state_is_uint "$pid" && state_pid_alive "$pid"; }; }; do
+    [ "$i" -lt $((wait_s * 10)) ] || state_die 3 "wave.sh: $id attempt $attempt did not end within ${wait_s}s of being stopped"
+    sleep 0.1
+    i=$((i + 1))
+  done
+  merge_hold_release
+  # The launch is this script's, so the new orchestrator runs on the plugin
+  # the caller has loaded. It judges the exit too, if the runner's hook did
+  # not, so the request goes only after it.
+  local rc=0
+  "$SCRIPT_DIR/wave.sh" launch "$RUN_DIR" || rc=$?
+  rm -f "$RUN_DIR/relaunch.json"
+  return "$rc"
+}
+
+# relaunch_abandon why: no safe point in time. The request goes, so a later
+# crash of the same orchestrator is still judged a crash.
+relaunch_abandon() {
+  rm -f "$RUN_DIR/relaunch.json"
+  merge_hold_release
+  state_die 3 "wave.sh: $1; nothing stopped, run relaunch again"
 }
 
 # ------------------------------------------------------------ unpark-base
@@ -3410,6 +3569,7 @@ shift
 case "$cmd" in
   start) cmd_start "$@" ;;
   launch) cmd_launch "$@" ;;
+  relaunch) cmd_relaunch "$@" ;;
   status) cmd_status "$@" ;;
   wait) cmd_wait "$@" ;;
   judge-exit) cmd_judge_exit "$@" ;;
