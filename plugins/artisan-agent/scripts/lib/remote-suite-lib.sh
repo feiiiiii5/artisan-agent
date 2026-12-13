@@ -61,13 +61,14 @@ suite_timed_command() {
 }
 
 # suite_marked_command CMD SECONDS: suite_timed_command for CMD that also
-# creates the file $M once CMD exits by itself. The timer's 124 and CMD's own
+# creates the file $ARTISAN_SUITE_EXITED once CMD exits by itself. The timer's 124 and CMD's own
 # look the same, and the wall clock can't tell them apart (it steps, and the
-# timer doesn't, #880): after a 124, no $M means the timer stopped CMD.
+# timer doesn't, #880): after a 124, no such file means the timer stopped CMD.
+# TERM is trapped so the timer still waits for CMD's own cleanup.
 suite_marked_command() {
   local q=""
   q=$(printf '%s' "$1" | sed "s/'/'\\\\''/g")
-  suite_timed_command "sh -c '$q'; s=\$?; : >\"\$M\"; exit \$s" "$2"
+  suite_timed_command "trap 'exit 124' TERM; sh -c '$q'; s=\$?; : >\"\$ARTISAN_SUITE_EXITED\"; exit \$s" "$2"
 }
 
 # suite_clone_script CMD SETUP SECS [LIMIT]: the shell text run inside the
@@ -84,14 +85,14 @@ suite_clone_script() {
     ''|*[!0-9]*) limit="" ;;
     *) left=$(printf 'R=$((%s - $(date +%%s) + ${T0:-$(date +%%s)})); [ "$R" -gt 0 ] || R=1' "$limit")
       # beside the clone, so it goes when the clone does
-      printf 'M="${PWD%%/*}/suite-exited"; export M\n' ;;
+      printf 'ARTISAN_SUITE_EXITED="${PWD%%/*}/suite-exited"; export ARTISAN_SUITE_EXITED\n' ;;
   esac
   if [ -n "$setup" ]; then
     q=$(printf '%s' "$setup" | sed "s/'/'\\\\''/g")
     printf "S='%s'\n" "$q"
     if [ -n "$limit" ]; then
       printf '%s\nif [ "$R" -lt %s ]; then SL=$R; else SL=%s; fi\n' "$left" "$secs" "$secs"
-      printf 'rm -f "$M"\n%s || { rc=$?; if [ $rc -ne 124 ] || [ -e "$M" ]; then echo "setup: \\`$S\\` exited $rc"; elif [ "$SL" -lt %s ]; then echo "setup: stopped at the run'"'"'s limit: \\`$S\\`"; exit %s; else echo "setup: timeout after %ss: \\`$S\\` was killed"; fi; exit %s; }\n' \
+      printf 'rm -f "$ARTISAN_SUITE_EXITED"\n%s || { rc=$?; if [ $rc -ne 124 ] || [ -e "$ARTISAN_SUITE_EXITED" ]; then echo "setup: \\`$S\\` exited $rc"; elif [ "$SL" -lt %s ]; then echo "setup: stopped at the run'"'"'s limit: \\`$S\\`"; exit %s; else echo "setup: timeout after %ss: \\`$S\\` was killed"; fi; exit %s; }\n' \
         "$(suite_marked_command "$setup" '$SL')" "$secs" "$REMOTE_TIMED_OUT" "$secs" "$REMOTE_SETUP_FAILED"
     else
       printf '%s || { rc=$?; if [ $rc -eq 124 ]; then echo "setup: timeout after %ss: \\`$S\\` was killed"; else echo "setup: \\`$S\\` exited $rc"; fi; exit %s; }\n' \
@@ -99,8 +100,8 @@ suite_clone_script() {
     fi
   fi
   if [ -z "$limit" ]; then printf '%s\n' "$cmd"; return; fi
-  printf '%s\nrm -f "$M"\n%s\nrc=$?; [ $rc -ne 124 ] || [ -e "$M" ] || rc=%s; exit $rc\n' \
-    "$left" "$(suite_marked_command "$cmd" '$R')" "$REMOTE_TIMED_OUT"
+  printf '%s\nrm -f "$ARTISAN_SUITE_EXITED"\n%s\nrc=$?; if [ -e "$ARTISAN_SUITE_EXITED" ]; then [ $rc -ne %s ] || rc=1; elif [ $rc -eq 124 ]; then rc=%s; fi; exit $rc\n' \
+    "$left" "$(suite_marked_command "$cmd" '$R')" "$REMOTE_TIMED_OUT" "$REMOTE_TIMED_OUT"
 }
 
 # shellcheck source=capabilities-lib.sh

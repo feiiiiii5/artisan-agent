@@ -803,6 +803,24 @@ test_ws_without_timeout_the_limit_stops_the_suite_and_its_own_124_stays_red() {
   assert_eq 7 "$RC" "$OUT"
 }
 
+test_ws_a_joined_suite_with_a_ci_only_check_is_stopped_at_the_limit_too() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  printf '# Standards\n\n## Checks\n\n- `echo lint ok`: proven to fail on 2026-11-22, breaking: x\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: y\n- `./ci.sh`: proven to fail on 2026-11-22, breaking: z (needs: ci)\n' >"$W/CODING_STANDARDS.md"
+  slow_suite 120
+  ARTISAN_SUITE_TIMEOUT_SECONDS=4 ws_run --timeout-minutes 9
+  assert_eq 19 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "true ./ci.sh" "$(jq -r '"\(.timed_out) \(.left_out[0].command)"' <<<"$OUT")"
+}
+
+test_ws_a_suite_that_exits_89_itself_within_the_limit_is_red_not_a_timeout() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  printf '#!/bin/sh\nexit 89\n' >"$W/suite.sh"
+  git -C "$W" commit -q -am "a suite that exits 89"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=60 ws_run --timeout-minutes 9
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "false null" "$(jq -r '"\(.passed) \(.timed_out)"' <<<"$OUT")"
+}
+
 test_ws_a_suite_within_timeout_minutes_is_unchanged() {
   setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   ws_run --timeout-minutes 9
