@@ -3125,47 +3125,6 @@ gate_ci_json() {
     '{workflow: $wf, branch: $b, minutes: $m, deadline: $d}'
 }
 
-# A ci_gate setting (workflow, timeout_minutes): the plan's config, which
-# carries this run's overrides, else the project config as it is now.
-ci_setting() { # key
-  local v=
-  v=$(get --arg k "$1" '.plan.config.ci_gate[$k] // empty')
-  [ -n "$v" ] || v=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" show) | jq -r --arg k "$1" '.ci_gate[$k] // empty')
-  printf '%s\n' "$v"
-}
-
-# The project's CI provider (ADR 0007, #539): ci_gate.provider, the plan's,
-# else the project's; a project that names none is on github-actions.
-ci_provider() { local v=""; v=$(ci_setting provider); printf '%s\n' "${v:-github-actions}"; }
-
-# The minutes a gate run may wait for a runner to start it (#461):
-# ci_gate.start_wait_minutes, the plan's, else the project's, default 10.
-ci_start_minutes() {
-  local v=""
-  v=$(get -c '.plan.config.ci_gate.start_wait_minutes // empty')
-  [ -n "$v" ] || v=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" show) 2>/dev/null | jq -r '.ci_gate.start_wait_minutes // empty')
-  printf '%s\n' "${v:-10}"
-}
-
-# A whole-number ci_gate setting (#460), the plan's else the project's, else
-# the default: ci_gate_number poll_seconds 60.
-ci_gate_number() { # key default
-  local v=""
-  v=$(ci_setting "$1" 2>/dev/null) || v=""
-  case "$v" in '' | *[!0-9]*) v=$2 ;; esac
-  printf '%s\n' "$v"
-}
-
-# The merge gate's waits before rerunning jobs no runner picked up (#258):
-# ci_gate.runner_wait_minutes, the plan's, else the project's, as "15 30".
-runner_waits() {
-  local v=""
-  v=$(get -c '.plan.config.ci_gate.runner_wait_minutes // empty')
-  [ -n "$v" ] || v=$( (cd "$MAIN" && "$SCRIPT_DIR/config.sh" show) | jq -c '.ci_gate.runner_wait_minutes // empty')
-  [ -n "$v" ] || v='[15, 30]'
-  jq -r 'if type == "array" then map(tostring) | join(" ") else tostring end' <<<"$v"
-}
-
 # abandon_gate worktree: a gate whose runner died with no outcome and nothing
 # to wait on (a local suite cut off, or a CI gate cut off before its run was
 # dispatched): stop anything left in its runner's group, undo its merge
