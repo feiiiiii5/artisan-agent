@@ -8,6 +8,7 @@
 #   selection.sh risk --base REF [--head REF] --ticket FILE --out FILE
 #                     [--suite CMD] [--config FILE] [--risk-floor RISK]
 #                     [--tighten REASON] [--learned FILE] [--suite-in-checks]
+#                     [--suite-on-ci]
 #                                                the change risk, and the tests
 #                                                it runs (the verifier's step)
 #   selection.sh shadow --base REF [--head REF] --ticket T --out FILE
@@ -66,6 +67,10 @@
 #     (ran: checks, command: the suite): the suite runs once, through
 #     checks.sh, and verify.sh judge copies its outcome from the checks'
 #     results into the record (ran: suite, exit_code, passed).
+#     With --suite-on-ci (the merge gate runs on CI) a high risk runs no
+#     full suite here either (ran: none): the merge gate runs it on CI
+#     after the verdict, and a red gate fails the attempt. A verifier's
+#     full suite on a machine its agents share was what overloaded it.
 # It writes one JSON record to --out (and prints it): mode, risk, reason,
 # judged ({risk, reason, tests, model, cost_usd}, or null), floors (the ones
 # that applied: {area | default | ticket | tightened, risk}), floor, tests (the extra tests),
@@ -316,7 +321,7 @@ area_floors() {
 }
 
 cmd_risk() {
-  local base= head=HEAD ticket= out= suite= config= tfloor= tighten= incheck=0 cfg= mode= stc= judged=null floors='[]' risk= reason=
+  local base= head=HEAD ticket= out= suite= config= tfloor= tighten= incheck=0 onci=0 cfg= mode= stc= judged=null floors='[]' risk= reason=
   while [ $# -gt 0 ]; do
     case "$1" in
       --base|--head|--ticket|--out|--suite|--config|--risk-floor|--tighten|--learned)
@@ -329,6 +334,7 @@ cmd_risk() {
         esac
         shift 2 ;;
       --suite-in-checks) incheck=1; shift ;;
+      --suite-on-ci) onci=1; shift ;;
       *) usage ;;
     esac
   done
@@ -379,6 +385,7 @@ cmd_risk() {
     why="shadow mode: nothing extra runs"
   elif [ "$(jq -r .risk <<<"$rec")" = high ]; then
     if [ "$incheck" = 1 ]; then ran=checks command=$suite why="the recorded checks run the full suite, so it runs once, there"
+    elif [ "$onci" = 1 ]; then why="the risk is high: the merge gate runs the full suite on CI, so it doesn't run here"
     elif [ -n "$suite" ]; then ran=suite command=$suite; else why="the risk is high, and no suite command was given"; fi
   elif [ "$(jq '.tests | length' <<<"$rec")" -gt 0 ]; then
     ran=tests command=$(jq -r --arg c "$stc" '(.tests | map(@sh) | join(" ")) as $t

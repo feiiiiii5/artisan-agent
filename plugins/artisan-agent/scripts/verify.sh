@@ -426,7 +426,7 @@ cmd_start() {
     # verifier judges it through selection.sh risk, which runs the extra
     # tests (the full suite when high) and writes what ran for the judge.
     if [ -n "$riskout" ]; then
-      printf -- '- The change risk (ADR 0008). Run this one command before the checks above, from your checkout. It judges the change risk on %s, applies the risk floors, runs the extra tests the judgment names (the full suite when the risk is high, unless the recorded checks below run it: then it says so and runs none) and writes what ran where the judge reads it. A red run of it makes every criterion unmet; never run those tests again yourself:\n' "claude-sonnet-5-5"
+      printf -- '- The change risk (ADR 0008). Run this one command before the checks above, from your checkout. It judges the change risk on %s, applies the risk floors, runs the extra tests the judgment names (the full suite when the risk is high, unless the recorded checks below run it or the merge gate runs on CI: then it says so and runs none) and writes what ran where the judge reads it. A red run of it makes every criterion unmet; never run those tests again yourself:\n' "claude-sonnet-5-5"
       local rfloor=""
       rfloor=$(get -r --arg t "$t" '.plan.tickets[$t].risk_floor? // "" | select(IN("low", "medium", "high")) // ""')
       local tighten=""
@@ -438,7 +438,11 @@ cmd_start() {
       local incheck=""
       if [ -n "$suite" ] && [ "$gate" != ci ] \
         && { jq -e --arg s "$suite" 'any(.checks[]?; .command == $s)' <<<"$checks" >/dev/null \
-          || [ "$("$SCRIPT_DIR/checks.sh" suite --file "$std" 2>/dev/null)" = "$suite" ]; }; then incheck=" --suite-in-checks"; fi
+          || [ "$("$SCRIPT_DIR/checks.sh" suite --file "$std" 2>/dev/null)" = "$suite" ]; }; then incheck=" --suite-in-checks"
+      # On a CI gate the merge gate runs the full suite after the verdict, so
+      # a high risk runs none here: on a machine the agents share, the
+      # verifiers' full suites were what overloaded it (run p867-1212).
+      elif [ -n "$suite" ] && [ "$gate" = ci ]; then incheck=" --suite-on-ci"; fi
       printf '    $ %q risk --base %q --head %q --ticket %q --config %q%s%s%s%s%s --out %q\n' "$PLUGIN_DIR/scripts/selection.sh" \
         "$base" "$tip" "$tfile" "$MAIN/.artisan-agent/config.yml" "$([ -z "$suite" ] || printf ' --suite %q' "$suite")" \
         "$([ -z "$rfloor" ] || printf ' --risk-floor %s' "$rfloor")" \

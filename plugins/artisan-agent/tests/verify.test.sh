@@ -1243,6 +1243,18 @@ test_v_a_high_risk_change_runs_the_suite_once_for_the_tree_on_a_local_gate() { #
     "the risk record names the suite and the outcome the checks gave it"
 }
 
+test_v_a_high_risk_change_runs_no_full_suite_in_the_verifier_on_a_ci_gate() {
+  setup_wave
+  risk_project '{"risk": "high", "reason": "rewrites the suite", "tests": ["tests/greet.test.sh"]}'
+  returned_ticket
+  ARTISAN_MERGE_GATE=ci "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "--suite-on-ci"
+  assert_not_contains "$(cat "$RUN_DIR/prompts/verify-1.1.md")" "--suite-in-checks"
+  ARTISAN_MERGE_GATE=ci judge_verifier 1
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  assert_eq 'high|none' "$(state_get '.tickets["1"].evidence.risk | [.risk, .ran] | join("|")')"
+}
+
 # A high-risk ticket on a local gate with two recorded checks, whose suite is
 # the two joined (#851): each counts its calls; $TEST_TMPDIR/red fails the
 # second.
