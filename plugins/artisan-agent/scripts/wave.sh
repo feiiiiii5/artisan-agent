@@ -293,8 +293,8 @@
 #
 # Exit status: 0 ok, 1 error, 2 usage, 3 lock held or an orchestrator still
 # running (relaunch: no safe point or exit in time; merge, resolved: a
-# relaunch held the merge hold), 4 outside the scope, 5 a blocker not merged, 6 merge refused or
-# conflicted, or a worktree_setup failure (dispatch, start), 7 suite red,
+# relaunch held the merge hold), 4 outside the scope, 5 a blocker not
+# merged, 6 merge refused or conflicted, or a worktree_setup failure (dispatch, start), 7 suite red,
 # 8 worker still running, 9 no free slot, 10 expected files overlap,
 # 11 conflict awaiting its one resolution try,
 # 12 the run is halted, 13 not verified, 15 the login would expire mid-run,
@@ -504,7 +504,8 @@ check_orchestrator_exit() { # id attempt wave classification
     | ([.events[]? | select(.event == "orchestrator-restart" and .wave == $w)] | length) as $restarts
     | if $rl != null then
         # Stopped by wave.sh relaunch (#910): a clean exit, no restart, no decision.
-        .orchestrators[$i].exit = {clean: true, relaunch: {why: $rl.why, at: $rl.at}, at: $now}
+        .orchestrators[$i].exit = ({clean: true, relaunch: {why: $rl.why, at: $rl.at}, at: $now}
+          + (if $s.ci_park != null then {parked: "ci", why: $s.ci_park.why} else {} end))
         | event({event: "relaunch", id: $id, attempt: $a, wave: $w, why: $rl.why, tickets: ($u | map(.ticket))}; $now)
       elif $c == "" then .orchestrators[$i].exit = ({clean: true, at: $now} + (if $s.ci_park != null then {parked: "ci", why: $s.ci_park.why} else {} end))
       else
@@ -3383,9 +3384,9 @@ cmd_relaunch() {
   mv "$RUN_DIR/.relaunch.json.tmp.$$" "$RUN_DIR/relaunch.json"
   # The safe point: no wave.sh merge or resolved running, no local gate.
   echo "wave.sh: relaunch: waiting for the orchestrator's safe point (no merge in progress)" >&2
-  merge_hold_take "$wait_s" || state_die 3 "wave.sh: a merge held on for ${wait_s}s; nothing stopped, run relaunch again"
+  merge_hold_take "$wait_s" || relaunch_abandon "a merge held on for ${wait_s}s"
   while local_gate_running; do
-    [ "$i" -lt $((wait_s * 10)) ] || state_die 3 "wave.sh: the local merge gate ran on for ${wait_s}s; nothing stopped, run relaunch again"
+    [ "$i" -lt $((wait_s * 10)) ] || relaunch_abandon "the local merge gate ran on for ${wait_s}s"
     sleep 0.1
     i=$((i + 1))
   done
@@ -3400,8 +3401,20 @@ cmd_relaunch() {
   done
   merge_hold_release
   # The launch is this script's, so the new orchestrator runs on the plugin
-  # the caller has loaded.
-  "$SCRIPT_DIR/wave.sh" launch "$RUN_DIR"
+  # the caller has loaded. It judges the exit too, if the runner's hook did
+  # not, so the request goes only after it.
+  local rc=0
+  "$SCRIPT_DIR/wave.sh" launch "$RUN_DIR" || rc=$?
+  rm -f "$RUN_DIR/relaunch.json"
+  return "$rc"
+}
+
+# relaunch_abandon why: no safe point in time. The request goes, so a later
+# crash of the same orchestrator is still judged a crash.
+relaunch_abandon() {
+  rm -f "$RUN_DIR/relaunch.json"
+  merge_hold_release
+  state_die 3 "wave.sh: $1; nothing stopped, run relaunch again"
 }
 
 # ------------------------------------------------------------ unpark-base

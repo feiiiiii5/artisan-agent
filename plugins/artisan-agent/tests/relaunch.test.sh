@@ -63,7 +63,12 @@ test_rl_a_relaunch_waits_for_a_merge_in_progress_before_stopping_the_orchestrato
   echo "$merger" >"$RUN_DIR/merge.hold/pid"
   "$SCRIPTS/wave.sh" relaunch "$RUN_DIR" >"$TEST_TMPDIR/relaunch.out" 2>&1 &
   rl=$!
-  sleep 2
+  # Waiting on the hold: give it time it could misuse to stop the orchestrator.
+  local i=0
+  until grep -q "waiting for the orchestrator's safe point" "$TEST_TMPDIR/relaunch.out"; do
+    i=$((i + 1)); [ "$i" -le 300 ] || fail "relaunch never reached its wait"; sleep 0.1
+  done
+  sleep 1
   runner=$(cat "$RUN_DIR/workers/orchestrator-w1.1/runner.pid")
   state_pid_alive "$runner" || fail "the orchestrator was stopped while a merge was in progress"
   [ ! -e "$RUN_DIR/results/orchestrator-w1.1.exit.json" ] || fail "the orchestrator ended during the merge"
@@ -94,4 +99,21 @@ test_rl_wave_merge_takes_the_merge_hold_while_it_runs() {
   out=$("$SCRIPTS/wave.sh" merge "$RUN_DIR" 1 2>&1) && fail "merged an unbuilt ticket"
   assert_not_contains "$out" "merge.hold"
   [ ! -e "$RUN_DIR/merge.hold" ] || fail "merge left its hold behind"
+}
+
+test_rl_a_relaunch_that_never_reaches_its_safe_point_leaves_no_request_behind() {
+  setup_wave
+  launch_held_orchestrator
+  local merger="" runner=""
+  merger=$(start_worker)
+  mkdir "$RUN_DIR/merge.hold"
+  echo "$merger" >"$RUN_DIR/merge.hold/pid"
+  ARTISAN_RELAUNCH_WAIT=1 assert_status 3 "$SCRIPTS/wave.sh" relaunch "$RUN_DIR"
+  rm -rf "$RUN_DIR/merge.hold"
+  # The orchestrator then crashes: that is a crash, counted as a restart.
+  runner=$(cat "$RUN_DIR/workers/orchestrator-w1.1/runner.pid")
+  kill -TERM "$runner"
+  wait_for_runner_gone orchestrator-w1.1
+  assert_eq false "$(state_get '.orchestrators[0].exit.clean')"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "relaunch")] | length')"
 }
