@@ -2,6 +2,17 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.25.0 (2026-12-13)
+
+A testing ladder that follows ADR 0008 and ADR 0006 on CI, from run p952-1213, plus plan-step fixes from run p886-1213.
+
+- **Hand-in:** in a project with a gate workflow and `test_selection` on, a worker's CI run is the selection floor, sent as the workflow's `tests` input; an empty floor dispatches nothing (#952). A project that records a CI-only check still gets the full suite, since that run is the check's only evidence (#959). The merge gate never reuses or skips on a run that ran a selection (#952).
+- **End gate:** `end-gate.sh suite` reuses a passed full gate-workflow run on the integration tip's tree, and otherwise runs the suite on CI when the project has a gate workflow; it runs locally only without one (#953).
+- **CI timing:** gate and worker CI records carry each job's `queued_seconds` and `run_seconds`, and the retro's facts show their medians, so a slow suite can be traced to runner contention or to the tests (#954).
+- **Plans:** `plan.sh build` flags a measured criterion that names no proof command, as `to-plan.sh check` does, and `state.sh init` refuses the plan until it is fixed or overridden with `--override-proof` (#886). to-plan's screenshot flag says where a ticket's criteria live, so following it keeps them all (#897).
+- **Setup:** the drafted `selected_tests_command` keeps the suite's `-j N`, `--jobs N` or `-n N` (#883).
+- **Prices:** `claude-mythos-5-2` is priced at $8 / $40 per million tokens, with a $2.00 default minimum estimate (#957).
+
 ## 0.24.0 (2026-12-13)
 
 Run levers, a release script and suite fixes, from run p867-1212 (wound down early; its blocking fixes shipped as 0.23.1).
