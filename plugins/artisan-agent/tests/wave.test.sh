@@ -143,6 +143,11 @@ if [ -n "${VERIFIER_RUN_CHECKS:-}" ]; then
   eval "$(sed -n 's/^    \$ //p' "$ARTISAN_RUN_DIR/prompts/$key.md" | head -n 1)" >/dev/null || true
 fi
 if [ "${VERIFIER_MODE:-}" = garbage ]; then echo '{"verdict": "pass"}' >"$ARTISAN_RESULT_FILE"; exit 0; fi
+# VERIFIER_HANG=silent hangs with no verdict; any other value hangs once the
+# verdict is written. Each leaves hung beside the run folder, for a test to
+# bring the verifier's deadline forward.
+hang() { : >"$ARTISAN_RUN_DIR/../hung"; sleep 120; }
+[ "${VERIFIER_HANG:-}" != silent ] || hang
 jq --arg unmet "${VERIFIER_UNMET:-}" --arg g "${VERIFIER_GUARDRAIL:-}" --arg human "${VERIFIER_HUMAN:-}" --arg gate "${VERIFIER_GATE:-}" '{verdict: "pass", acceptance: [.[] | {criterion: .,
     met: (. != $unmet), evidence: (if . == $unmet then {why: "not in the diff"} else {checks: [{command: "sh check.sh", result: "suite ok"}]} end)}
     + (if . == $unmet and $g != "" then {guardrail: $g} else {} end)
@@ -151,6 +156,7 @@ jq --arg unmet "${VERIFIER_UNMET:-}" --arg g "${VERIFIER_GUARDRAIL:-}" --arg hum
   unsure: [], notes: "checked by behaviour"}
   + (if $diffs == null then {} else {screenshot_differences: $diffs} end)' --argjson diffs "${VERIFIER_DIFFERENCES:-null}" \
   "$ARTISAN_RUN_DIR/prompts/$key.criteria.json" >"$ARTISAN_RESULT_FILE"
+[ -z "${VERIFIER_HANG:-}" ] || hang
 EOF
 }
 

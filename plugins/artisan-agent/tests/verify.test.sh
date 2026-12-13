@@ -917,6 +917,119 @@ test_v_a_plans_own_verifier_minutes_still_set_the_deadline() {
   assert_eq 360 "$(jq -r .deadline_seconds "$RUN_DIR/results/verify-1.1.exit.json")"
 }
 
+# --- #933: the deadline allows for the full suite the verifier may run.
+
+# vd_ledger runs-dir run command seconds: a results ledger entry.
+vd_ledger() {
+  mkdir -p "$1/$2/ledger"
+  jq -n --arg c "$3" --argjson s "$4" '{command: $c, passed: true, seconds: $s}' >"$1/$2/ledger/$RANDOM.json"
+}
+
+test_v_the_deadline_adds_the_slowest_recent_suite_run_the_verifier_may_make() {
+  local s="$TEST_TMPDIR/vd.md" h="$TEST_TMPDIR/vdruns" out=
+  vd_standards "$s" "sh suite.sh" "sh lint.sh"
+  vd_history "$h" r1 "sh lint.sh" 20
+  vd_history "$h" r1 "sh suite.sh" 900
+  vd_ledger "$h" r2 "sh suite.sh" 1068
+  # The suite is left to the merge gate, but the risk step may run it.
+  out=$(vd --file "$s" --history "$h" --criteria 1 --leave "sh suite.sh" --suite "sh suite.sh")
+  assert_eq 1068 "$(jq -r .suite_seconds <<<"$out")"
+  assert_eq $((20 + 1068 + 900)) "$(jq -r .deadline_seconds <<<"$out")"
+  # A suite the verifier runs as a check is counted once.
+  out=$(vd --file "$s" --history "$h" --criteria 1 --suite "sh suite.sh")
+  assert_eq $((1068 + 900)) "$(jq -r .deadline_seconds <<<"$out")"
+  # A slower gate run counts too.
+  out=$(vd --file "$s" --history "$h" --criteria 1 --leave "sh suite.sh" --suite "sh suite.sh" --suite-seconds 1500)
+  assert_eq $((20 + 1500 + 900)) "$(jq -r .deadline_seconds <<<"$out")"
+}
+
+test_v_a_joined_suites_duration_is_its_checks_summed_and_unknown_is_ten_minutes() {
+  local s="$TEST_TMPDIR/vd.md" h="$TEST_TMPDIR/vdruns" out= suite="( sh a.sh ) && ( sh b.sh )"
+  vd_standards "$s" "sh a.sh" "sh b.sh"
+  vd_history "$h" r1 "sh a.sh" 800
+  vd_history "$h" r1 "sh b.sh" 300
+  out=$(vd --file "$s" --history "$h" --criteria 1 --suite "$suite")
+  assert_eq 1100 "$(jq -r .suite_seconds <<<"$out")"
+  assert_eq $((1100 + 900)) "$(jq -r .deadline_seconds <<<"$out")"
+  # No record of a suite run: wave.sh's ten minutes; the fixed value stands
+  # when it is the longer.
+  out=$(vd --file "$s" --history "$TEST_TMPDIR/none" --criteria 8 --suite "sh other.sh")
+  assert_eq $((600 + 1440)) "$(jq -r .deadline_seconds <<<"$out")"
+  assert_contains "$(jq -r .note <<<"$out")" "no recorded duration"
+}
+
+test_v_start_with_test_selection_on_allows_for_the_full_suite_of_a_high_risk() {
+  setup_wave
+  record_checks
+  risk_project '{"risk": "high", "reason": "touches everything", "tests": []}'
+  returned_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = "sh full.sh"' >/dev/null
+  vd_history "$(dirname "$RUN_DIR")" earlier "sh check.sh" 100
+  vd_ledger "$(dirname "$RUN_DIR")" earlier "sh full.sh" 1068
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null 2>&1
+  wait_for "$RUN_DIR/results/verify-1.1.exit.json" 30
+  assert_eq $((100 + 1068 + 900)) "$(jq -r .deadline_seconds "$RUN_DIR/results/verify-1.1.exit.json")"
+}
+
+test_v_a_plans_shorter_verifier_minutes_are_raised_to_hold_the_full_suite() {
+  setup_wave
+  record_checks
+  write_checking_verifier
+  returned_ticket
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.verifier.minutes = 3 | .plan.suite_command = "sh full.sh"' >/dev/null
+  vd_ledger "$(dirname "$RUN_DIR")" earlier "sh full.sh" 1068
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null 2>&1
+  judge_verifier 1
+  assert_eq $((1068 + 900)) "$(jq -r .deadline_seconds "$RUN_DIR/results/verify-1.1.exit.json")"
+}
+
+# --- #933: a verifier stopped at its deadline.
+
+# stop_at_deadline: start a verifier and, once it hangs, bring its deadline
+# forward to now; then judge it.
+stop_at_deadline() {
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null 2>&1
+  wait_for "$RUN_DIR/../hung" 30
+  kill -ALRM "$(cat "$RUN_DIR/workers/verify-1.1/runner.pid")"
+  judge_verifier 1
+  assert_eq deadline "$(jq -r .reason "$RUN_DIR/results/verify-1.1.exit.json")"
+}
+
+# replaced_not_charged hang: the stopped verifier costs no attempt, and a
+# fresh one judges the ticket.
+replaced_not_charged() {
+  setup_wave
+  returned_ticket
+  export VERIFIER_HANG=$1
+  stop_at_deadline
+  assert_eq 14 "$JUDGE_STATUS"
+  assert_eq returned "$(state_get '.tickets["1"].status')"
+  assert_eq 0 "$(state_get '.tickets["1"].failures | length')"
+  unset VERIFIER_HANG
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null 2>&1
+  judge_verifier 2
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+}
+
+test_v_a_verifier_stopped_at_its_deadline_with_no_verdict_is_replaced_not_charged() {
+  replaced_not_charged silent
+}
+
+test_v_a_verifier_stopped_at_its_deadline_with_nothing_unmet_is_replaced_not_charged() {
+  replaced_not_charged after-verdict
+}
+
+test_v_a_verifier_stopped_at_its_deadline_after_judging_a_criterion_unmet_fails_the_attempt() {
+  setup_wave
+  record_checks
+  returned_ticket
+  export VERIFIER_HANG=after-verdict VERIFIER_UNMET="It says hi"
+  stop_at_deadline
+  assert_eq 6 "$JUDGE_STATUS"
+  assert_contains "$JUDGE_OUT" "It says hi"
+  assert_eq 1 "$(state_get '.tickets["1"].failures | length')"
+}
+
 test_v_checks_run_records_how_long_each_check_took() {
   local s="$TEST_TMPDIR/vd.md" out=
   vd_standards "$s" "sleep 2"

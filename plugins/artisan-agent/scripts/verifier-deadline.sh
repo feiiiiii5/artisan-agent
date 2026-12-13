@@ -6,10 +6,11 @@
 #
 # Usage:
 #   verifier-deadline.sh [--file F | --dir D] [--history RUNS_DIR]
-#                        [--leave SUITE_CMD] --criteria N
+#                        [--leave SUITE_CMD] [--suite CMD [--suite-seconds N]]
+#                        --criteria N
 #       Prints one JSON object:
 #         {deadline_seconds, measured_seconds, allowance_seconds, criteria,
-#          source, runs, note}
+#          suite_seconds, suite_recorded, source, runs, note}
 #       source is "measured" (every check the verifier will run has a
 #       measured time) or "default" (the fixed 30 minutes: some such check
 #       has none, so the deadline is the fixed value, not a guess).
@@ -24,6 +25,16 @@
 # allowance = max(15 minutes, 3 minutes x criteria); deadline = measured +
 # allowance. A plan sets its own with plan.verifier.minutes (verify.sh).
 #
+# --suite (#933): CMD is the run's full suite and the verifier may run it (a
+# high change risk, or a local merge gate), so the deadline holds it too.
+# Its duration (suite_seconds) is the slowest of: what CMD took in
+# RUNS_DIR/*/verify/checks/*.json and RUNS_DIR/*/ledger/*.json; where CMD
+# joins recorded checks, their times summed; and --suite-seconds (the merge
+# gate's slowest recent run). With none of these, 10 minutes, as wave.sh
+# allows a gate with no history. It is added to the checks' time unless CMD
+# is made of checks the verifier runs anyway; the deadline is never under
+# suite_seconds + allowance. suite_seconds is null without --suite.
+#
 # Exit status: 0 ok, 1 error, 2 usage.
 set -euo pipefail
 
@@ -32,22 +43,26 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 FIXED_SECONDS=1800
 ALLOWANCE_FLOOR_SECONDS=900
 PER_CRITERION_SECONDS=180
+SUITE_DEFAULT_SECONDS=600 # wave.sh's DEFAULT_GATE_MINUTES
 
 usage() { sed -n '2,/^set /p' "$0" | sed '$d;s/^# \{0,1\}//' >&2; exit 2; }
 die() { printf 'verifier-deadline.sh: %s\n' "$*" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 
-where=() history="" leave="" criteria=""
+where=() history="" leave="" criteria="" suite="" suite_seconds=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --file|--dir) [ $# -ge 2 ] || usage; where=("$1" "$2"); shift 2 ;;
     --history) [ $# -ge 2 ] || usage; history=$2; shift 2 ;;
     --leave) [ $# -ge 2 ] || usage; leave=$2; shift 2 ;;
+    --suite) [ $# -ge 2 ] || usage; suite=$2; shift 2 ;;
+    --suite-seconds) [ $# -ge 2 ] || usage; suite_seconds=$2; shift 2 ;;
     --criteria) [ $# -ge 2 ] || usage; criteria=$2; shift 2 ;;
     *) usage ;;
   esac
 done
 case "$criteria" in ''|*[!0-9]*) usage ;; esac
+case "$suite_seconds" in ''|*[!0-9]*) usage ;; esac
 
 json=$("$SCRIPT_DIR/checks.sh" json ${where[@]+"${where[@]}"}) || exit 1
 ci=$("$SCRIPT_DIR/checks.sh" ci-only ${where[@]+"${where[@]}"} | jq -Rsc 'split("\n") | map(select(. != ""))') || exit 1
@@ -62,14 +77,28 @@ if [ ${#files[@]} -gt 0 ]; then
   hist=$(jq -sc '[.[] | objects | (.results // [])[] | select((.seconds // null) != null) | {command, seconds}]' "${files[@]}" 2>/dev/null) || hist='[]'
 fi
 runs=${#files[@]}
+# And, for the suite, the results ledger's times: a worker's or gate's run.
+ledger='[]'
+if [ -n "$suite" ] && [ -n "$history" ] && [ -d "$history" ]; then
+  entries=()
+  for f in "$history"/*/ledger/*.json; do [ -f "$f" ] && entries+=("$f"); done
+  if [ ${#entries[@]} -gt 0 ]; then
+    # Through cat: the ledgers of every run can outgrow an argument list.
+    ledger=$(printf '%s\0' "${entries[@]}" | xargs -0 cat \
+      | jq -sc '[.[] | objects | select((.seconds // null) != null) | {command, seconds}]' 2>/dev/null) || ledger='[]'
+  fi
+fi
 
-jq -n --argjson j "$json" --argjson ci "$ci" --argjson hist "$hist" --arg leave "$leave" \
+# The histories grow with the runs, so they reach jq on stdin (jq-args).
+printf '%s\n%s\n' "$hist" "$ledger" | jq -s --argjson j "$json" --argjson ci "$ci" --arg leave "$leave" \
+  --arg suite "$suite" --argjson gate "$suite_seconds" --argjson sdef "$SUITE_DEFAULT_SECONDS" \
   --argjson crit "$criteria" --argjson runs "$runs" --argjson fixed "$FIXED_SECONDS" \
   --argjson floor "$ALLOWANCE_FLOOR_SECONDS" --argjson per "$PER_CRITERION_SECONDS" '
-  ([$crit * $per, $floor] | max) as $allow
+  .[0] as $hist | .[1] as $ledger
+  | ([$crit * $per, $floor] | max) as $allow
   | (if $j.recorded then [$j.checks[].command | select(. != $leave and (. as $c | $ci | index($c) | not))] else [] end) as $run
   | ($run | map(. as $c | [$hist[] | select(.command == $c) | .seconds] | if length == 0 then null else max end)) as $times
-  | if ($j.recorded | not) then
+  | (if ($j.recorded | not) then
       {deadline_seconds: $fixed, measured_seconds: 0, allowance_seconds: $allow, criteria: $crit, source: "default", runs: $runs,
        note: "no recorded checks: the fixed deadline"}
     elif ($run | length) == 0 then
@@ -82,4 +111,22 @@ jq -n --argjson j "$json" --argjson ci "$ci" --argjson hist "$hist" --arg leave 
       ($times | add) as $m
       | {deadline_seconds: ($m + $allow), measured_seconds: $m, allowance_seconds: $allow, criteria: $crit, source: "measured", runs: $runs,
          note: "measured checks \($m) s + criteria allowance \($allow) s"}
+    end) as $base
+  | if $suite == "" then $base + {suite_seconds: null, suite_recorded: false}
+    else
+      (if $j.recorded then [$j.checks[].command] else [] end) as $cmds
+      # The recorded checks CMD is made of: one of them, or all of them joined.
+      | (if $cmds | index($suite) then [$suite]
+         elif ($cmds | length) > 1 and ($cmds | map("( " + . + " )") | join(" && ")) == $suite then $cmds
+         else [] end) as $parts
+      | def slowest($c): [($hist + $ledger)[] | select(.command == $c) | .seconds] | max;
+        [$parts[] | slowest(.)] as $pt
+      | ([slowest($suite), (if $parts != [] and ($pt | index(null)) == null then $pt | add else null end),
+          (if $gate > 0 then $gate else null end)] | max) as $known
+      | ($known // $sdef) as $s
+      | ($parts != [] and ($parts - $run) == []) as $counted
+      | $base + {suite_seconds: $s, suite_recorded: ($known != null),
+          deadline_seconds: ([$base.deadline_seconds, $s + $allow]
+            + (if $counted then [] else [($base.measured_seconds // 0) + $s + $allow] end) | max),
+          note: "\($base.note); the full suite the verifier may run \($s) s\(if $known then "" else " (no recorded duration)" end)"}
     end'

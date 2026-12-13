@@ -31,6 +31,10 @@ A ticket that misses a criterion is never merged; it is a failed attempt like an
 
 The verifier runs on `plan.verifier.model` (default `claude-sonnet-5-5`) with an estimate of `plan.verifier.estimate_usd` (default $0.50, so a $1.00 cap) and a deadline that is, unless the plan sets `plan.verifier.minutes` (then twice it), the measured time of the recorded checks it runs plus a criteria allowance (#347): the slowest time each check took in earlier verifiers' `verify/checks/*.json` (`checks.sh run` records `seconds`), summed, plus the larger of 15 minutes and 3 minutes per criterion (`scripts/verifier-deadline.sh`). A check with no measured time gives the fixed 30 minutes. `plan.sh render` shows the deadline and its source; `verify.sh start` logs it and tells the verifier, whose brief forbids rerunning the full suite by hand. It is not a ticket, so it takes no slot under Max Agents.
 
+Where the verifier may run the full suite (test selection in effect, so a high change risk runs it, or a local merge gate), the deadline also holds the suite's duration (#933): the slowest it took in earlier `verify/checks/*.json` and results ledgers, or the merge gate's slowest recent run, else 10 minutes. It is never under that duration plus the criteria allowance, and a recorded duration raises a shorter `plan.verifier.minutes` to the same floor.
+
+A verifier stopped at its deadline counts as a failed verifier (`error`, below), so a fresh one takes its place and no attempt is used up. The exception is one that had already written a verdict finding a criterion unmet: that verdict is judged, and the attempt fails.
+
 ## The verdict
 
 The verifier's result file, `results/verify-<t>.<v>.result.json` (`<v>` counts the ticket's verifiers): the evidence format of `evidence-record.md`, judged.
