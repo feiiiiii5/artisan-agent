@@ -78,6 +78,35 @@ test_rl_a_relaunch_waits_for_a_merge_in_progress_before_stopping_the_orchestrato
   assert_eq 2 "$(state_get '.orchestrators | length')"
 }
 
+test_rl_a_relaunch_waits_for_a_pending_conflict_resolution_and_lets_resolved_finish_it() {
+  setup_wave
+  launch_held_orchestrator
+  # wave.sh merge exited 11: the conflict is left in progress for
+  # /artisan-agent:resolve-conflicts, with no merge hold and no gate running.
+  local runner="" rl="" i=0 rc=0
+  runner=$(cat "$RUN_DIR/workers/orchestrator-w1.1/runner.pid")
+  jq --arg pre "$(git -C "$PROJECT" rev-parse HEAD)" \
+    '.tickets["1"].resolve = {attempt: 1, paths: ["greeting.txt"], pre: $pre, outcome: "pending", at: 0}' \
+    "$RUN_DIR/state.json" >"$TEST_TMPDIR/state.json" && mv "$TEST_TMPDIR/state.json" "$RUN_DIR/state.json"
+  "$SCRIPTS/wave.sh" relaunch "$RUN_DIR" >"$TEST_TMPDIR/relaunch.out" 2>&1 &
+  rl=$!
+  until grep -q "waiting for the orchestrator's safe point" "$TEST_TMPDIR/relaunch.out"; do
+    i=$((i + 1)); [ "$i" -le 300 ] || fail "relaunch never reached its wait"; sleep 0.1
+  done
+  sleep 1
+  state_pid_alive "$runner" || fail "the orchestrator was stopped while a conflict resolution was pending"
+  [ ! -e "$RUN_DIR/results/orchestrator-w1.1.exit.json" ] || fail "the orchestrator ended mid-resolution"
+  # The orchestrator's wave.sh resolved still gets the merge hold and ends the resolution.
+  ARTISAN_WRITER_PID=$runner ARTISAN_MERGE_HOLD_WAIT=5 "$SCRIPTS/wave.sh" resolved "$RUN_DIR" 1 \
+    >"$TEST_TMPDIR/resolved.out" 2>&1 || rc=$?
+  [ "$rc" -ne 3 ] || fail "resolved was kept from the merge hold: $(cat "$TEST_TMPDIR/resolved.out")"
+  assert_not_contains "$(cat "$TEST_TMPDIR/resolved.out")" "merge.hold"
+  assert_not_contains "$(state_get '.tickets["1"].resolve.outcome')" pending
+  wait "$rl" || fail "relaunch failed: $(cat "$TEST_TMPDIR/relaunch.out")"
+  assert_eq true "$(state_get '.orchestrators[0].exit.clean')"
+  assert_eq 2 "$(state_get '.orchestrators | length')"
+}
+
 test_rl_a_relaunch_with_no_orchestrator_running_is_refused() {
   setup_wave
   "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null

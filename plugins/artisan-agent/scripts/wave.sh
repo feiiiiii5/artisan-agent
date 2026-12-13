@@ -56,8 +56,9 @@
 #       move a run onto a new plugin version, or to make the orchestrator act
 #       on something it missed. It writes relaunch.json in the run folder,
 #       waits until no wave.sh merge or resolved is running (the merge hold,
-#       merge.hold) and no local merge gate runs (a detached CI gate may keep
-#       running), stops the orchestrator's runner, waits for its exit and
+#       merge.hold), no conflict waits on its resolution (resolve.outcome
+#       pending; the hold stays free so resolved can finish it) and no local
+#       merge gate runs (a detached CI gate may keep running), stops the orchestrator's runner, waits for its exit and
 #       runs this script's launch. The exit is judged clean (exit.relaunch, a
 #       relaunch event): no restart is counted and no decision queued. The
 #       new orchestrator is named "(relaunched)" and told to dispatch the
@@ -3360,6 +3361,12 @@ local_gate_running() {
   [ "$(get '.merge_gate != null and .merge_gate.mode != "ci"')" = true ] && gate_alive
 }
 
+# A conflict wave.sh merge left in progress (exit 11) that resolved has not
+# yet finished: the merge is still under way in the integration worktree.
+resolution_pending() {
+  [ "$(get '[.tickets[] | select(.resolve.outcome? == "pending")] | length > 0')" = true ]
+}
+
 cmd_relaunch() {
   open_run "${1:-}"
   shift
@@ -3382,11 +3389,22 @@ cmd_relaunch() {
   jq -n --arg id "$id" --argjson a "$attempt" --arg why "$why" --argjson now "$(state_now)" \
     '{id: $id, attempt: $a, why: $why, at: $now}' >"$RUN_DIR/.relaunch.json.tmp.$$"
   mv "$RUN_DIR/.relaunch.json.tmp.$$" "$RUN_DIR/relaunch.json"
-  # The safe point: no wave.sh merge or resolved running, no local gate.
+  # The safe point: no wave.sh merge or resolved running, no conflict left
+  # pending for /artisan-agent:resolve-conflicts, no local gate. The hold is
+  # let go while one is unfinished, so the orchestrator's resolved can finish it.
   echo "wave.sh: relaunch: waiting for the orchestrator's safe point (no merge in progress)" >&2
-  merge_hold_take "$wait_s" || relaunch_abandon "a merge held on for ${wait_s}s"
-  while local_gate_running; do
-    [ "$i" -lt $((wait_s * 10)) ] || relaunch_abandon "the local merge gate ran on for ${wait_s}s"
+  local busy="a merge"
+  while :; do
+    if merge_hold_take 0; then
+      if resolution_pending; then busy="a pending conflict resolution"
+      elif local_gate_running; then busy="the local merge gate"
+      else break
+      fi
+      merge_hold_release
+    else
+      busy="a merge"
+    fi
+    [ "$i" -lt $((wait_s * 10)) ] || relaunch_abandon "$busy held on for ${wait_s}s"
     sleep 0.1
     i=$((i + 1))
   done
