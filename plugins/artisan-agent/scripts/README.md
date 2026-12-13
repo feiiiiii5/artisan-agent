@@ -436,7 +436,7 @@ The rest of the `verify.sh judge <run-dir> <ticket>` row, one clause per line:
 
 ## Findings
 
-`findings.sh` relays what one worker found to the workers it concerns, and files it when they have finished. The flow: `references/findings.md`. Tested in `tests/findings.test.sh`. `run-ticket.sh` starts every worker with `--name worker-<ticket>` and `--settings '{"crossSessionInbound":"accept"}'` so a relay reaches it.
+`findings.sh` relays what one worker found to the workers it concerns, and files it when they have finished. The flow: `references/findings.md`. Tested in `tests/findings.test.sh`. `run-ticket.sh` starts every worker with `--name worker-<ticket>` and `--settings` holding `"crossSessionInbound":"accept"`, so a relay reaches it.
 
 | Command | Does | Exit status |
 | :- | :- | :- |
