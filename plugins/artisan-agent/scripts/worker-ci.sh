@@ -35,7 +35,8 @@
 #       adds selection: {base, files}. An empty floor dispatches nothing and
 #       exits 0 with skipped: "no tests selected", except when a check is
 #       CI-only, which needs a run: that one runs in full. So does a floor
-#       file with a space in its path, or a worker_inputs that sets tests.
+#       file with a space in its path. A worker_inputs that sets tests is sent
+#       as configured, with no floor.
 #       full is true when inputs is empty, a record only: the merge gate
 #       reads the run itself before reusing it (merge-gate.sh ci
 #       --reuse-run, #212); checks are the CI-only checks it stood
