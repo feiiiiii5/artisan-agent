@@ -47,12 +47,17 @@
 # test_selection, selected_tests_command and areas from the project config
 # (config.sh, or FILE). With test_selection off or no selected_tests_command
 # it judges nothing and runs nothing. Otherwise:
-#   - the judgment: claude-sonnet-5-5, capped at $0.25,
-#     gets the diff, the ticket (FILE) and the test index, and answers a risk,
-#     a one-line reason and the extra tests for effects the floor can't see.
+#   - the judgment: claude-sonnet-5-5, capped at $0.25, in one turn with no
+#     tool, MCP server or skill and prompt caching off, gets the ticket (FILE),
+#     the floor, the test index, the changed files and the diff, and answers a
+#     risk, a one-line reason and the extra tests for effects the floor can't
+#     see. Its prompt is at most 160000 bytes: the ticket is cut at 16000, the
+#     floor at 8000, the index at 40000 (a larger one drops its headers first),
+#     the changed files at 8000 and the diff at 80000; each cut says so.
 #     A docs-only change (every changed path a .md, .markdown, .rst or .adoc
 #     file, or under docs/) is low by the generic default, with no judgment.
-#     A judgment that fails or can't be read is medium, saying why.
+#     A judgment that fails or can't be read is medium, saying why; one that
+#     hits its cap has the reason "budget".
 #   - the floors: an area (areas.<name>) with a risk: of low, medium or high,
 #     and a path the change touches (one of its paths, or under one), raises
 #     the risk to it, never lowers it. So does --risk-floor (low, medium or
@@ -249,12 +254,27 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/headless-lib.sh
 . "$SCRIPT_DIR/lib/headless-lib.sh"
 # The judgment needs no tool: its prompt holds the diff, the ticket and the
-# index. Read is the one it may use, so a look at a file is never a prompt.
+# index, so it has no tool to use (--tools "" below).
 headless_args Read
 RISK_MODEL=claude-sonnet-5-5
 RISK_BUDGET_USD=0.25
-# The diff the judgment sees is cut at this many bytes, so its prompt fits the cap.
-RISK_DIFF_BYTES=120000
+# Each part of the judgment's prompt is cut at this many bytes, so the whole is
+# at most 160000 bytes (about $0.17 of input) and fits the cap (#889: in run
+# p815-1212 five of nine judgments hit it).
+RISK_TICKET_BYTES=16000
+RISK_FLOOR_BYTES=8000
+RISK_INDEX_BYTES=40000
+RISK_FILES_BYTES=8000
+RISK_DIFF_BYTES=80000
+
+# capped bytes file: the file, cut at bytes, saying how much was left out.
+capped() {
+  local size=
+  size=$(($(wc -c <"$2")))
+  if [ "$size" -le "$1" ]; then cat "$2"; return 0; fi
+  head -c "$1" "$2"
+  printf '\n[cut: %s of %s bytes not shown]\n' "$((size - $1))" "$size"
+}
 
 # docs_only changed-file: whether every changed path is documentation.
 docs_only() {
@@ -266,16 +286,24 @@ docs_only() {
 # prints it as {risk, reason, tests, model, cost_usd}, or with error and
 # risk medium when it fails or can't be read.
 judge() {
-  local base=$1 head=$2 ticket=$3 floor=$4 out= rc=0
+  local base=$1 head=$2 ticket=$3 floor=$4 out= rc=0 parts=
+  parts=$(mktemp -d "${TMPDIR:-/tmp}/selection-judge.XXXXXX")
+  cmd_index >"$parts/index" 2>/dev/null || true
+  if [ "$(($(wc -c <"$parts/index")))" -gt "$RISK_INDEX_BYTES" ]; then
+    test_files >"$parts/index"
+  fi
+  git diff --name-only --no-renames "$base...$head" -- >"$parts/files"
+  git diff --no-renames "$base...$head" -- >"$parts/diff"
   out=$( {
     printf 'You judge the change risk of one change, for test selection (ADR 0008). The worker already runs the floor: the tests that name a changed file, and the guard tests. Name the extra tests that could catch an effect the floor cannot see, such as one script reading another'"'"'s output or a field another script parses. Pick them from the test index only. Judge the risk: low (the change cannot break anything the floor and your extra tests do not cover), medium (it might), or high (it changes something many tests depend on: a shared library, a format, the test harness; the full suite runs). Answer with one JSON object and nothing else: {"risk": "low|medium|high", "reason": "<one line>", "tests": ["<test file>", ...]}.\n\n'
-    printf '## The ticket\n\n'; cat "$ticket"
-    printf '\n\n## The floor\n\n'; cat "$floor"
-    printf '\n## The test index\n\n'; cmd_index 2>/dev/null
-    printf '\n## The diff\n\n'
-    git diff --no-renames "$base...$head" -- | head -c "$RISK_DIFF_BYTES"
-  } | claude -p --model "$RISK_MODEL" --max-budget-usd "$RISK_BUDGET_USD" --output-format json \
-        "${HEADLESS_ARGS[@]}" 2>/dev/null) || rc=$?
+    printf '## The ticket\n\n'; capped "$RISK_TICKET_BYTES" "$ticket"
+    printf '\n\n## The floor\n\n'; capped "$RISK_FLOOR_BYTES" "$floor"
+    printf '\n## The test index\n\n'; capped "$RISK_INDEX_BYTES" "$parts/index"
+    printf '\n## The changed files\n\n'; capped "$RISK_FILES_BYTES" "$parts/files"
+    printf '\n## The diff\n\n'; capped "$RISK_DIFF_BYTES" "$parts/diff"
+  } | DISABLE_PROMPT_CACHING=1 claude -p --model "$RISK_MODEL" --max-budget-usd "$RISK_BUDGET_USD" --output-format json \
+        "${HEADLESS_ARGS[@]}" --tools "" --strict-mcp-config --disable-slash-commands 2>/dev/null) || rc=$?
+  rm -rf "$parts"
   printf '%s' "$out" | python3 -I -c '
 import json, sys
 model, rc = sys.argv[1], sys.argv[2]
@@ -290,6 +318,10 @@ try:
     text = session.get("result") or ""
 except Exception:
     fail("claude exited %s with no readable output" % rc)
+if session.get("subtype") == "error_max_budget_usd":
+    print(json.dumps({"risk": "medium", "reason": "budget", "tests": [], "model": model,
+                      "cost_usd": cost, "error": "budget"}))
+    sys.exit(0)
 if session.get("is_error") or session.get("subtype", "success") != "success":
     fail("claude ended %s" % session.get("subtype", "in error"))
 dec = json.JSONDecoder()
