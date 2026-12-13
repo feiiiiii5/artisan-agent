@@ -499,6 +499,31 @@ test_mg_a_ci_machine_without_a_gate_workflow_merges_nothing_and_says_so() {
   [ ! -e "$TEST_TMPDIR/suite-ran-here" ] || fail "fell back to the local suite"
 }
 
+test_mg_the_verifier_on_a_ci_machine_runs_neither_of_two_checks_the_suite_joins() { # #884
+  setup_ci
+  printf '# Coding standards\n\n## Checks\n\n- `sh check.sh`: proven to fail on 2026-11-13, breaking: BROKEN\n- `true`: proven to fail on 2026-11-13, breaking: x\n' >"$PROJECT/CODING_STANDARDS.md"
+  git_quiet -C "$PROJECT" add -A
+  git_quiet -C "$PROJECT" commit -m standards
+  git_quiet -C "$PROJECT" branch -f run/r1 main
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = "( sh check.sh ) && ( true )"'
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.1.exit.json" 30
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  local prompt= cmd= out=
+  prompt=$(cat "$RUN_DIR/prompts/verify-1.1.md")
+  assert_contains "$prompt" '- `sh check.sh`: left to the merge gate'
+  assert_contains "$prompt" '- `true`: left to the merge gate'
+  assert_eq '[]' "$(state_get '.tickets["1"].verifications[0].checks.commands | tojson')"
+  assert_eq '["sh check.sh","true"]' "$(state_get '.tickets["1"].verifications[0].checks.left_to_merge_gate | tojson')"
+  cmd=$(printf '%s\n' "$prompt" | sed -n 's/^    \$ //p' | head -n 1)
+  out=$(cd "$PROJECT" && eval "$cmd")
+  assert_eq '[]' "$(printf '%s' "$out" | jq -c .results)"
+  assert_eq '["sh check.sh","true"]' "$(printf '%s' "$out" | jq -c '[.not_run[] | split(": ")[0]]')"
+  wait_for "$RUN_DIR/results/verify-1.1.exit.json" 30
+}
+
 test_mg_the_verifier_on_a_ci_machine_leaves_the_suite_to_the_merge_gate() {
   setup_ci
   printf '# Coding standards\n\n## Checks\n\n- `sh check.sh`: proven to fail on 2026-11-13, breaking: BROKEN\n- `true`: proven to fail on 2026-11-13, breaking: x\n' >"$PROJECT/CODING_STANDARDS.md"

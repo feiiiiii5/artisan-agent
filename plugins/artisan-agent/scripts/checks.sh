@@ -36,6 +36,11 @@
 #   checks.sh suite [--file F | --dir D]
 #       one command for `sh -c` that runs every recorded check in order and
 #       fails if any fails: the plan's suite_command. 16 when none.
+#   checks.sh in-suite [--file F | --dir D] --suite CMD
+#       the recorded checks the run's suite command CMD takes, one per line:
+#       all of them when CMD is what `suite` prints (#884), else the one equal
+#       to CMD (none when no check is). run --worker leaves these out, and so
+#       do verify.sh and verifier-deadline.sh.
 #   checks.sh runnable [--file F | --dir D] --command C [--capabilities JSON]
 #       what of the suite command C a machine can run (#575): {command,
 #       left_out: [{command, needs, missing}]}. A recorded check, or a join of
@@ -61,8 +66,8 @@
 #       of the run's suite command is not run: it is in the worker's full suite
 #       (worker-suite.sh, #406). Without --suite that is the command `checks.sh
 #       suite` prints, which joins every recorded check (#873), so none runs.
-#       With --suite CMD (when the plan's suite_command differs) it is only the
-#       check equal to CMD. Each one left out is listed in not_run,
+#       With --suite CMD (the plan's suite_command) it is what in-suite prints
+#       for CMD. Each one left out is listed in not_run,
 #       "<command>: not run here (it is the run's suite command: the merge
 #       gate runs it, and a worker runs it through worker-suite.sh)". A check ci-only lists is not
 #       run either: it is listed in not_run, "<command>: runs on CI on the
@@ -177,7 +182,7 @@ parse() { # the options shared by every command
     esac
   done
   [ -z "$FILE" ] || [ -z "$dir" ] || usage
-  [ -z "$SUITE" ] || [ "$WORKER" = 1 ] || usage
+  [ -z "$SUITE" ] || [ "$WORKER" = 1 ] || [ "$cmd" = in-suite ] || usage
   [ "$LEAVE_CI" = 0 ] || [ "$WORKER" = 0 ] || usage
   [ -n "$dir" ] || dir=$(top)
   DIR=$dir
@@ -203,6 +208,22 @@ cmd_suite() {
   json=$(recorded_json)
   commands_or_16 "$json" >/dev/null
   printf '%s' "$json" | jq -r "$JOIN_JQ"'.checks | map(.command) | join_checks'
+}
+
+# suite_parts json command: as a JSON array, the recorded checks a run's suite
+# command takes: all of them when it is the one `suite` prints (#873, #884),
+# else the check equal to it.
+suite_parts() {
+  printf '%s' "$1" | jq -c --arg s "$2" "$JOIN_JQ"'
+    [(.checks // [])[].command] as $all
+    | if $all != [] and $s == ([.checks[].command] | join_checks) then $all else [$all[] | select(. == $s)] end'
+}
+
+cmd_in_suite() {
+  [ -n "$SUITE" ] || usage
+  local json=""
+  json=$(recorded_json)
+  suite_parts "$json" "$SUITE" | jq -r '.[]'
 }
 
 # JOIN_JQ: jq definitions. One check runs as it is; several each run in a
@@ -462,11 +483,16 @@ EOF
   # Every check runs at this machine's suite priority (#248), read once,
   # before anything else asks the machine (a bad value is refused here).
   if [ -n "${run[*]+x}" ]; then priority_init || exit 1; fi
-  # The suite `checks.sh suite` builds joins every recorded check, so without
-  # --suite each of them is part of it (#873). A --suite command is compared
-  # whole: verify.sh passes one and expects every other check to have run.
-  local in_suite=0
-  if [ "$WORKER" = 1 ] && [ "$recorded" = true ] && [ -z "$SUITE" ]; then in_suite=1; fi
+  # The checks a worker leaves to the run's suite command: --suite's, or all of
+  # them without it (the suite `suite` prints).
+  local in_suite='[]'
+  if [ "$WORKER" = 1 ] && [ "$recorded" = true ]; then
+    if [ -n "$SUITE" ]; then
+      in_suite=$(suite_parts "$json" "$SUITE")
+    else
+      in_suite=$(printf '%s' "$json" | jq -c '[.checks[].command]')
+    fi
+  fi
   if [ "$WORKER$LEAVE_CI" != 00 ] && [ "$recorded" = true ]; then
     ci=$(ci_only_json "$json")
   fi
@@ -487,7 +513,7 @@ EOF
       skipped=$(printf '%s' "$skipped" | jq -c --arg c "$cmd" --arg w "$where" '. + ["\($c): runs on CI on the branch (\($w))"]')
       continue
     fi
-    if [ "$in_suite" = 1 ] || { [ "$WORKER" = 1 ] && [ "$cmd" = "$SUITE" ]; }; then
+    if [ "$in_suite" != '[]' ] && printf '%s' "$in_suite" | jq -e --arg c "$cmd" 'index($c) != null' >/dev/null; then
       skipped=$(printf '%s' "$skipped" | jq -c --arg c "$cmd" '. + [$c + ": not run here (it is the run'"'"'s suite command: the merge gate runs it, and a worker runs it through worker-suite.sh)"]')
       continue
     fi
@@ -602,6 +628,7 @@ case "$cmd" in
   unrunnable) cmd_unrunnable ;;
   unrecorded-jobs) cmd_unrecorded_jobs ;;
   run) cmd_run ;;
+  in-suite) cmd_in_suite ;;
   ci-only) cmd_ci_only ;;
   runnable) cmd_runnable ;;
   ledger) cmd_ledger ;;

@@ -876,6 +876,9 @@ test_v_a_suite_the_verifier_leaves_to_the_merge_gate_adds_no_time() {
   assert_eq 20 "$(jq -r .measured_seconds <<<"$out")"
   out=$(vd --file "$s" --history "$h" --criteria 1)
   assert_eq 620 "$(jq -r .measured_seconds <<<"$out")"
+  # #884: the joined suite leaves every check it joins.
+  out=$(vd --file "$s" --history "$h" --criteria 1 --leave "( sh suite.sh ) && ( sh lint.sh )")
+  assert_eq 0 "$(jq -r .measured_seconds <<<"$out")"
 }
 
 test_v_start_gives_the_verifier_the_measured_deadline_and_the_no_full_suite_rule() {

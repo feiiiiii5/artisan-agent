@@ -110,6 +110,21 @@ test_c_a_worker_runs_neither_of_two_checks_the_suite_joins() {
 ./lint.sh: $why" "$(printf '%s' "$out" | jq -r '.not_run[]')"
 }
 
+test_c_a_worker_given_the_joined_suite_runs_neither_of_its_checks() { # #884
+  setup_with_checks
+  local out=
+  out=$(cd "$P" && "$CHECKS" run --worker --suite "$("$CHECKS" suite)") || fail "worker run failed: $out"
+  assert_eq "[]" "$(printf '%s' "$out" | jq -c .results)"
+  assert_eq '["./test.sh","./lint.sh"]' "$(printf '%s' "$out" | jq -c '[.not_run[] | split(": ")[0]]')"
+}
+
+test_c_a_worker_matches_a_suite_that_is_not_the_joined_one_whole() { # #884
+  setup_with_checks
+  local out=
+  out=$(cd "$P" && "$CHECKS" run --worker --suite "( ./test.sh )")
+  assert_eq "./test.sh:true ./lint.sh:true" "$(printf '%s' "$out" | jq -r '[.results[] | "\(.command):\(.passed)"] | join(" ")')"
+}
+
 test_c_a_worker_still_runs_every_check_when_none_is_the_suite() {
   setup_with_checks
   local out=
