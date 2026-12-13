@@ -348,7 +348,7 @@ cmd_start() {
   checks=$("$SCRIPT_DIR/checks.sh" json --file "$std") || die "could not read the recorded checks in $std"
   cout="$RUN_DIR/verify/checks/$t.$v.json"
   # On a machine whose merge gate runs on CI (merge-gate.sh), the verifier
-  # leaves a recorded check that is the run's suite command to that gate, as a
+  # leaves the recorded checks the run's suite command takes to that gate, as a
   # worker does (checks.sh run --worker); it runs every other recorded check.
   gate=$(run_gate_mode) || die "could not tell this machine's merge gate mode (merge-gate.sh show)"
   if [ -n "$suite" ] && [ "$gate" = ci ]; then leave=$suite; fi
@@ -357,6 +357,14 @@ cmd_start() {
   cionly=$("$SCRIPT_DIR/checks.sh" ci-only --file "$std" | jq -Rsc 'split("\n") | map(select(. != ""))') \
     || die "could not read the recorded checks in $std"
   if [ "$gate" = ci ] && { [ -n "$leave" ] || [ "$cionly" != '[]' ]; }; then worker=1; fi
+  # The recorded checks that suite command takes (all of them when it joins
+  # them all, #884): the verifier runs none of these. A CI-only one among them
+  # is the worker's CI run's, as below, not the merge gate's.
+  local left='[]'
+  if [ -n "$leave" ]; then
+    left=$("$SCRIPT_DIR/checks.sh" in-suite --file "$std" --suite "$leave" | jq -Rsc --argjson ci "$cionly" 'split("\n") | map(select(. != "")) - $ci') \
+      || die "could not read the recorded checks in $std"
+  fi
   # On a local gate it runs the suite too, so it leaves out only those (#542).
   if [ "$gate" != ci ] && [ "$cionly" != '[]' ]; then leaveci=1; fi
   # Its deadline (#347): the plan's own minutes (twice them) when it sets
@@ -401,9 +409,9 @@ cmd_start() {
     # Whether the checks are recorded, and their lines or the reason they
     # are not, in one read (#185).
     local ckrec="" cklines=""
-    ckrec=$(printf '%s' "$checks" | jq -r --arg l "$leave" --argjson ci "$cionly" '(.recorded | tostring),
+    ckrec=$(printf '%s' "$checks" | jq -r --argjson l "$left" --argjson ci "$cionly" '(.recorded | tostring),
       if (.recorded | tostring) == "true" then (.checks[] | "    - `\(.command)`"
-        + (if .command == $l then ": left to the merge gate, which runs on CI from this machine; the command skips it"
+        + (if (.command as $c | $l | index($c)) != null then ": left to the merge gate, which runs on CI from this machine; the command skips it"
            elif (.command as $c | $ci | index($c)) != null then ": runs on CI on the worker'"'"'s branch (this machine can'"'"'t run it); the command skips it, and the judge checks the worker'"'"'s CI run for this commit"
            else "" end))
       else .reason end') || ckrec=""
@@ -487,13 +495,12 @@ cmd_start() {
       + [{attempt: $v, worker_attempt: $n, commit: $c, base: $b, model: $m, worktree: $wt, name: $vname, started_at: $now, verdict: null,
           integration_tip: (if $itip == "" then null else $itip end), integration_branch: $ibranch,
           risk_file: (if $ro == "" then null else $ro end),
-          checks: ($ck | {recorded, file, reason, commands: [.checks[].command | select(. as $c | $c != $leave and ($ci | index($c) | not))], results: $co}
-                   + (if $leave != "" and ([.checks[].command] | index($leave)) != null
-                      then {left_to_merge_gate: [$leave]} else {} end)
+          checks: ($ck | {recorded, file, reason, commands: [.checks[].command | select(. as $c | $leave + $ci | index($c) | not)], results: $co}
+                   + (if $leave != [] then {left_to_merge_gate: $leave} else {} end)
                    + (if $ci == [] then {} else {ci_only: $ci} end))}])
     | event({event: "verify", ticket: $t, attempt: $n, verifier: $v}; $now)' \
     --arg t "$t" --argjson v "$v" --argjson n "$n" --arg c "$tip" --arg b "$base" --arg m "$model" --arg wt "$wt" \
-    --argjson ck "$checks" --arg co "verify/checks/$t.$v.json" --arg leave "$leave" --argjson ci "$cionly" --arg vname "$vname" --arg itip "$itip" --arg ibranch "$ibranch" --arg ro "$riskout"
+    --argjson ck "$checks" --arg co "verify/checks/$t.$v.json" --argjson leave "$left" --argjson ci "$cionly" --arg vname "$vname" --arg itip "$itip" --arg ibranch "$ibranch" --arg ro "$riskout"
   trap - EXIT   # recorded: the claim stays, and the state file speaks for it
   local pid=
   # The project's worktree_setup (#173) runs before the verifier starts. A
