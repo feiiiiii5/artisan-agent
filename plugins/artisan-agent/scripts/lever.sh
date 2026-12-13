@@ -334,14 +334,14 @@ request() {
   esac
 }
 
-# refuse_unknown ticket: 0 when the ticket is in the run, or a queued add or
-# urgent request brings it in; else prints why not.
+# in_the_run ticket: 0 when the ticket is in the run, or a queued add or
+# urgent request brings it in.
 in_the_run() {
   [ -f "$RUN_DIR/levers/add-$1.json" ] || [ -f "$RUN_DIR/levers/urgent-$1.json" ] \
     || [ "$(get --arg t "$1" '.plan.scope | map(tostring) | index($t) != null')" = true ]
 }
 
-cmd_hold() { # kind run-dir ticket [--why W]
+cmd_hold() { # hold|release run-dir ticket [--why W]
   local kind="$1" t= why=
   shift
   open_run "${1:-}"
