@@ -2,6 +2,19 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.23.0 (2026-12-12)
+
+Worker and verifier fixes, the CI checklist in `/artisan-agent:ci`, and a one-approval end gate, from run p815-1212.
+
+- **End gate:** with no slice gate, the end gate offers one approval for one PR and, when `end_gate.release_command` is recorded, merges the PR and runs the release once every check passes (#861).
+- **Plugin version:** `/artisan-agent:implement-plan` and `/artisan-agent:craft` say when the loaded plugin is behind the latest release (#862).
+- **Verifier:** a high-risk change runs the suite once, through the recorded checks, not a second time in the risk step (#851).
+- **Workers:** a host restart no longer charges in-flight workers an attempt (#824). A vanished worker's retry starts from its committed branch and can go straight to verification (#833). The worker brief names the tdd skill call the process check requires (#834).
+- **Plans:** `resolve-scope.sh` finds plan tickets that stayed under their spec (#818). A measured criterion must name its proof command (#815). A ticket with a `Steps:` line needs a built-screenshot criterion (#825). `lever.sh add` refuses a directory in `--expected-files` and warns when an added ticket overlaps most of the queue (#835).
+- **CI:** the CI checklist moves into `/artisan-agent:ci` as the GitHub adapter's setup operations (#826). Runner flags see a pool reached by a custom label or a runner-picker expression (#819). Automatic quarantine matches the names the project command writes (#820).
+- **Tests:** a lint catches GNU-only `sed` and `awk` forms on Linux (#864). The verifier's two-starts test no longer flakes under load (#856).
+- **This repo:** the recorded suite runs the repo-level workflow tests (#821), and selected tests run with `-j 8` (#875).
+
 ## 0.22.1 (2026-12-12)
 
 A fix for workers in projects that record two or more checks, shipped from run p815-1212 as an urgent ticket.
