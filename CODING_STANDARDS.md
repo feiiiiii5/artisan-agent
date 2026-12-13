@@ -14,6 +14,7 @@ Things that must always come back to the Artisan. Only the Artisan changes this 
 - A change to a script's behaviour updates every reference doc that describes that behaviour in the same commit; grep `references/` and the skills for the old wording first.
 - A change to how checks or the suite run is tested with one recorded check, with several (the joined suite), and with a CI-only one (`needs: ci`).
 - A test never depends on how fast the machine is: it controls the clock it asserts on, and a time limit it does not mean to hit is generous.
+- A change to what a run record holds or counts for (a CI run, a gate record, a result file) finds every reader of that record with grep, and covers each path with a test.
 
 ## Checks
 
