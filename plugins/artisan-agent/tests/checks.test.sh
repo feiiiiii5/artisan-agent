@@ -271,7 +271,7 @@ test_c_a_worker_given_a_joined_suite_with_a_ci_only_check_runs_none_of_it() { # 
   local out=
   out=$("$CHECKS" run --worker --dir p --in p --suite "$("$CHECKS" suite --dir p)") || fail "worker run failed: $out"
   assert_eq '[]' "$(printf '%s' "$out" | jq -c .results)"
-  assert_eq '["./e2e.sh: runs on CI on the branch","./unit.sh: not run here"]' \
+  assert_eq '["./unit.sh: not run here","./e2e.sh: runs on CI on the branch"]' \
     "$(printf '%s' "$out" | jq -c '[.not_run[] | split(" (")[0]]')"
   assert_eq '["./e2e.sh"]' "$(printf '%s' "$out" | jq -c .ci_only)"
 }
