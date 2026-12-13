@@ -1458,7 +1458,7 @@ cmd_dispatch() {
   # uncommitted work is committed as WIP so a fresh worker can take the branch,
   # whoever asked for the retry. It is the ticket's one automatic retry when
   # none ran yet (recorded below, once the worktree is made).
-  local not_completed=false auto_retry=false lost=false
+  local not_completed=false auto_retry=false lost=false steered=false
   if [ "$n" -gt 1 ]; then
     not_completed=$(get --arg t "$t" --argjson p "$((n - 1))" '[.tickets[$t].failures[] | select(.attempt == $p and .kind == "not-completed")] | length > 0')
     [ "$not_completed" = false ] || auto_retry=$(get --arg t "$t" '(.tickets[$t].auto_retry // null) == null')
@@ -1466,11 +1466,15 @@ cmd_dispatch() {
   # A requeued attempt's session was lost (#824): its uncommitted work is
   # committed as WIP too.
   [ "$n" -le 1 ] || lost=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.tickets[$t].requeues // [] | .[]; .attempt == $p)')
+  # So is what a steered attempt left: a ruled design question (#976) has no
+  # lever.sh steer to commit it.
+  [ "$n" -le 1 ] || steered=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.tickets[$t].steering // [] | .[]; .attempt == $p)')
   if [ -n "$prev" ] && [ -d "$prev" ]; then
     # A retry continues the same branch in a fresh worktree; the old one must be clean.
-    if { [ "$not_completed" = true ] || [ "$lost" = true ]; } && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
+    if { [ "$not_completed" = true ] || [ "$lost" = true ] || [ "$steered" = true ]; } && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
       local wip_why="ended without a completion line"
       [ "$lost" = false ] || wip_why="was lost and requeued"
+      [ "$steered" = false ] || wip_why="was stopped and steered"
       if git -C "$prev" add -A >/dev/null 2>&1 \
         && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t $wip_why (automatic)" >/dev/null 2>&1; then
         apply 'event({event: "wip-commit", ticket: $t, attempt: ($n - 1), automatic: true,
@@ -1637,7 +1641,7 @@ EOF
   fi
   # Steering (lever.sh steer): the Artisan stopped the last attempt and gave notes.
   if [ "$n_steering" -gt 0 ]; then
-    printf -- '- The Artisan stopped an earlier attempt to steer you. This is not a failed attempt: continue from the branch, and follow their notes:\n' >>"$prompt"
+    printf -- '- The Artisan stopped an earlier attempt to steer you, or answered its design question. This is not a failed attempt: continue from the branch, and follow their notes:\n' >>"$prompt"
     printf '%s' "${steering%x}" >>"$prompt"
   fi
   if [ "$auto_retry" = true ]; then

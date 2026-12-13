@@ -375,6 +375,82 @@ test_a_decision_answered_before_the_sweep_leaves_the_queued_request_unapplied_an
   assert_eq 1 "$(state_get '[.events[] | select(.event == "lever-refused")] | length')"
 }
 
+# Ticket 1 blocked on its worker's design question (decision id 1), as the
+# sweep leaves it.
+block_ticket_1_on_design() {
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"] |= (.status = "blocked" | .attempts = 1
+    | .result = {status: "blocked"})'
+  queue_decision '{"kind": "design", "ticket": "1", "question": "One queue or two?", "recommendation": "One queue"}'
+}
+
+test_a_design_decision_queues_its_ticket_again_with_the_ruling_and_no_attempt_used() {
+  setup_levers
+  block_ticket_1_on_design
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues, one per lane" --note "Name them by lane"
+  assert_eq decided "$(state_get '.decisions[0].status')"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq 1 "$(state_get '.tickets["1"].attempts')"
+  assert_eq 0 "$(state_get '.tickets["1"].failures | length')"
+  assert_eq null "$(state_get '.tickets["1"].extra_attempts')"
+  assert_contains "$(state_get '.tickets["1"].steering[0].note')" "Two queues, one per lane"
+  assert_contains "$(state_get '.tickets["1"].steering[0].note')" "Name them by lane"
+  "$W" dispatch "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(cat "$RUN_DIR"/prompts/1.*.md)" "Two queues, one per lane"
+  assert_contains "$(cat "$RUN_DIR"/prompts/1.*.md)" "One queue or two?"
+  wait_for "$RUN_DIR/results/1.2.exit.json" 60
+}
+
+test_a_design_ruling_made_while_a_wave_holds_the_lock_queues_the_ticket_at_the_sweep() {
+  setup_levers
+  block_ticket_1_on_design
+  orchestrator_takes_the_lock
+  ( unset ARTISAN_WRITER_PID; "$L" decide "$RUN_DIR" 1 "Two queues" >/dev/null )
+  assert_contains "$(orch_sweep)" "#1 is queued, dispatch it again"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_contains "$(state_get '.tickets["1"].steering[0].note')" "Two queues"
+}
+
+test_a_design_ruling_for_a_ticket_no_longer_blocked_on_it_is_only_recorded() {
+  setup_levers
+  block_ticket_1_on_design
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "dropped"'
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues"
+  assert_eq decided "$(state_get '.decisions[0].status')"
+  assert_eq dropped "$(state_get '.tickets["1"].status')"
+  assert_eq null "$(state_get '.tickets["1"].steering')"
+}
+
+test_a_ruled_tickets_uncommitted_work_is_committed_before_the_fresh_worker() {
+  setup_levers
+  block_ticket_1_on_design
+  git_quiet -C "$PROJECT" worktree add -q -b agent/1 "$TEST_TMPDIR/prev"
+  echo half >"$TEST_TMPDIR/prev/half.txt"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" ".tickets[\"1\"] |= (.worktree = \"$TEST_TMPDIR/prev\" | .branch = \"agent/1\")"
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues"
+  "$W" dispatch "$RUN_DIR" 1 >/dev/null
+  assert_eq half "$(git -C "$PROJECT" show agent/1:half.txt)"
+  wait_for "$RUN_DIR/results/1.2.exit.json" 60
+}
+
+test_a_design_ruling_for_a_ticket_also_waiting_on_a_question_is_kept_but_does_not_queue_it() {
+  setup_levers
+  block_ticket_1_on_design
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].blocked_reason = "waiting on the answer to #9"'
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues"
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_eq "waiting on the answer to #9" "$(state_get '.tickets["1"].blocked_reason')"
+  assert_contains "$(state_get '.tickets["1"].steering[0].note')" "Two queues"
+}
+
+test_a_design_ruling_leaves_a_ticket_with_a_waiting_exception_decision_to_that_decision() {
+  setup_levers
+  block_ticket_1_on_design
+  queue_decision '{"kind": "exception", "ticket": "1", "question": "Retry with notes or drop?"}'
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues"
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_eq null "$(state_get '.tickets["1"].steering')"
+}
+
 # ------------------------------------------------------------------ urgent
 
 test_an_urgent_ticket_dispatches_at_once_on_an_extra_slot_from_main() {
