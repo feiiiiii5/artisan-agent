@@ -197,7 +197,7 @@ scan() {
       row keep branch "$b" "$sha" "$b" "checked out in the main checkout"
       continue
     fi
-    kept=$(awk -F'\t' -v b="$b" '$1 == b { print $2; exit }' "$tmp/kept")
+    kept=$(awk -F'\t' -v b="$b" '$1 == b { print $2; exit }' "$tmp/kept") # portable: ref names and shas, no newline
     judged=$(judge_branch branch "$b" "$sha")
     case "$judged" in
       keep*) printf '%s\n' "$judged" ;;
@@ -271,7 +271,7 @@ while IFS=$'\t' read -r action kind name sha b why; do
   what=$(label "$kind" "$name")
   # Only what the report showed, at the commit it showed.
   if ! awk -F'\t' -v k="$kind" -v n="$name" -v s="$sha" \
-    '$1 != "keep" && $2 == k && $3 == n && $4 == s { found = 1 } END { exit !found }' "$SHOWN"; then
+    '$1 != "keep" && $2 == k && $3 == n && $4 == s { found = 1 } END { exit !found }' "$SHOWN"; then # portable: ref names and shas, no newline
     echo "kept $what: the report did not offer it as it is now"
     continue
   fi

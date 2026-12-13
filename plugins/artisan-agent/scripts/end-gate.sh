@@ -34,7 +34,11 @@
 #       pr-boundary decision (job 17) and event pr-boundary-changed. Refused
 #       (6) before approval (give approve --boundary) or once a PR is cut.
 #   end-gate.sh approve <run-dir> [--boundary slice|plan|ticket|run] [--by NAME]
-#                       [--why W] [--changed] [--keep-branches]
+#                       [--why W] [--changed] [--keep-branches] [--merge|--release]
+#       --merge ('approve and merge') has finish merge each PR once every
+#       check on it has passed; --release ('approve, merge and release') also
+#       runs end_gate.release_command after (6 when there is none) (#861).
+#       A run with no slice gate is one PR, with no boundary to give.
 #       the Artisan approves the end gate: refused (6) while a deferred gate
 #       other than an overrun gate is still open (a deferred overrun gate is
 #       resolved by the approval, gate-action.sh approve, #614) or an open decision raised at a gate (gate-action.sh
@@ -90,8 +94,10 @@
 #       learned-floor.txt for each path the ticket's merge changed (#845);
 #       from then on every verifier judgement is at least medium and no
 #       local merge gate selects.
-#   end-gate.sh finish <run-dir>
-#       with end_gate.auto_merge true in the project config (#393), first
+#   end-gate.sh finish <run-dir> [--timeout-minutes N]
+#       after approve --merge or --release, first merges and releases; exits
+#       19 when checks are still running after N minutes (default 60).
+#       Else with end_gate.auto_merge true in the project config (#393), first
 #       merges the cut PRs in stack order (merge_stack; a failed merge stops
 #       it, exit 1, and the run does not end); then,
 #       once every PR is cut, or once the integration branch's tip is already
@@ -221,10 +227,18 @@ guardrail_boundary() { # -> {value, level, source} or nothing
   fi
 }
 
+# default_boundary: what applies unless the Artisan names another. A run with
+# no slice gate is one PR, whatever the guardrail says (#861).
+default_boundary() {
+  if [ "$(get '[(.plan.gates // [])[] | select(.kind? == "slice")] | length')" -eq 0 ]; then
+    echo '{"value":"run","source":"no-slice-gate"}'
+  else guardrail_boundary; fi
+}
+
 current_boundary() {
   local b=
   b=$(get -c '.end_gate.boundary // empty')
-  [ -n "$b" ] || b=$(guardrail_boundary)
+  [ -n "$b" ] || b=$(default_boundary)
   [ -n "$b" ] || b='{"value":null,"proposed":"slice","source":"none"}'
   printf '%s\n' "$b"
 }
@@ -673,6 +687,7 @@ packet() {
   b=$(current_boundary)
   case "$(jq -r .source <<<"$b")" in
     guardrail) echo "One PR per **$(jq -r .value <<<"$b")**, from the $(jq -r .level <<<"$b") \`pr-boundaries\` guardrail. Each PR's body is written with upstream \`pr\`." ;;
+    no-slice-gate) echo "One PR per **run**: the run has no slice gate, so there is no boundary to approve. Its body is written with upstream \`pr\`." ;;
     approved) echo "One PR per **$(jq -r .value <<<"$b")**, approved by $(jq -r .by <<<"$b")." ;;
     *) echo "No PR boundary is recorded: proposed **one PR per slice** (each PR reviewable end to end). Approve it, or name per plan, per ticket or one per run; until a \`pr-boundaries\` guardrail covers it, the boundary is yours to approve (job 17)." ;;
   esac
@@ -680,6 +695,11 @@ packet() {
   echo "## Overall action"
   echo
   echo "- **approve**: the PRs to \`$(main_branch)\` are cut, the \`in-run\` labels come off and the retro is offered.$(remote_line)"
+  if [ -n "$(release_command)" ]; then
+    echo "- **approve, merge and release**: as approve, and each PR is merged once every one of its checks has passed; then \`end_gate.release_command\` tags and publishes the release (\`approve --release\`)."
+  else
+    echo "- **approve and merge**: as approve, and each PR is merged once every one of its checks has passed (\`approve --merge\`). The project records no release step."
+  fi
   echo "- **not yet**: say what is wrong. The end gate stays open and nothing is cut; a fix joins the run through its own plan step."
   echo "- **a bug in #<ticket>**: say so with either answer; it is recorded as a bug found at this gate (\`gate.sh bug <run-dir> <ticket> --gate end\`), tighten evidence for the ticket's areas at the retro."
 }
@@ -746,13 +766,13 @@ run_advisory() {
   budget=$(advisory_conf advisory_budget_usd 2>/dev/null | jq -r '. // 1') || budget=1
   minutes=$(advisory_conf advisory_timeout_minutes 2>/dev/null | jq -r '. // 10') || minutes=10
   left=$(get -r 'if .plan.budget_usd == null then "" else (.plan.budget_usd - (.costs.total_usd // 0)) | . * 100 | floor / 100 end')
-  if [ -n "$left" ] && awk -v l="$left" 'BEGIN { exit !(l <= 0) }'; then
+  if [ -n "$left" ] && awk -v l="$left" 'BEGIN { exit !(l <= 0) }'; then # portable: numbers only
     why="the run's budget has \$$left left"
   elif ! why=$(headless_check_add_dirs --add-dir "$RUN_DIR" 2>&1); then
     : # the run folder sits under a .claude/ folder: why says so
   else
-    if [ -n "$left" ] && awk -v l="$left" -v b="$budget" 'BEGIN { exit !(l < b) }'; then budget=$left; fi
-    secs=$(awk -v m="$minutes" 'BEGIN { s = m * 60; printf "%d", (s < 1 ? 1 : s) }')
+    if [ -n "$left" ] && awk -v l="$left" -v b="$budget" 'BEGIN { exit !(l < b) }'; then budget=$left; fi # portable: numbers only
+    secs=$(awk -v m="$minutes" 'BEGIN { s = m * 60; printf "%d", (s < 1 ? 1 : s) }') # portable: numbers only
     wt=$(get -r '.integration.worktree // empty'); [ -d "$wt" ] || wt=$MAIN
     range=$(advisory_range)
     prompt="/$skill Advisory review of run $RUN_ID's integration diff: \`git diff $range\`, in this checkout. The run folder, $RUN_DIR, is there to read. Change no file and commit nothing. Reply with only the review: a numbered Markdown list, one item per finding, or \"No findings.\""
@@ -1089,7 +1109,7 @@ cmd_approve() {
   [ $# -ge 1 ] || usage
   open_run "$1"
   shift
-  local by=Artisan why= set= changed=false st= b= issue= src= keep=false remote=false
+  local by=Artisan why= set= changed=false st= b= issue= src= keep=false remote=false after=
   while [ $# -gt 0 ]; do
     case "$1" in
       --boundary) [ $# -ge 2 ] || usage; set=$2; shift 2 ;;
@@ -1097,6 +1117,8 @@ cmd_approve() {
       --why) [ $# -ge 2 ] || usage; why=$2; shift 2 ;;
       --changed) changed=true; shift ;;
       --keep-branches) keep=true; shift ;;
+      --merge) [ "$after" = release ] || after=merge; shift ;;
+      --release) after=release; shift ;;
       *) usage ;;
     esac
   done
@@ -1120,13 +1142,15 @@ cmd_approve() {
     approved|ended) refuse "the end gate is already $st" ;;
     *) refuse "the end gate is not due: tickets in scope are still to merge" ;;
   esac
-  b=$(guardrail_boundary)
+  [ "$after" != release ] || [ -n "$(release_command)" ] \
+    || refuse "the project has no release step (config end_gate.release_command): approve --merge merges without one"
+  b=$(default_boundary)
   if [ -n "$set" ]; then
     src=approved
     b=$(jq -nc --arg v "$set" --arg by "$by" --argjson g "${b:-null}" \
       '{value: $v, source: "approved", by: $by, proposed: ($g.value // "slice")}')
   elif [ -n "$b" ]; then
-    src=guardrail
+    src=$(jq -r .source <<<"$b")
   else
     refuse "no pr-boundaries guardrail is recorded: the boundary is the Artisan's to approve. Proposed: one PR per slice (--boundary slice|plan|ticket|run)"
   fi
@@ -1136,7 +1160,8 @@ cmd_approve() {
   file_kept_cards
   issue=$(get -r '.end_gate.issue // empty')
   apply '
-    .end_gate = ((.end_gate // {}) + {status: "approved", approved_at: $now, by: $by, boundary: ($b | del(.proposed)), remote_cleanup: {approved: $remote}})
+    .end_gate = ((.end_gate // {}) + {status: "approved", approved_at: $now, by: $by, boundary: ($b | del(.proposed)), remote_cleanup: {approved: $remote}}
+      + (if $after == "" then {} else {after: $after} end))
     | decide((.decisions | map(select(.kind == "end-gate" and .status == "waiting")) | first | .id // -1);
         {choice: "approve", by: $by, job: 13, changed: $changed} + (if $why == "" then {} else {why: $why} end); $now)
     | (if $src == "approved" then
@@ -1147,14 +1172,14 @@ cmd_approve() {
        else . end)
     | event({event: "end-gate-approved", by: $by, boundary: $b.value, source: $src, changed: $changed}; $now)
     | answer_folded("end"; "approved"; $by; $changed; $now)' \
-    --arg by "$by" --arg why "$why" --argjson changed "$changed" --argjson b "$b" --arg src "$src" --argjson remote "$remote"
+    --arg by "$by" --arg why "$why" --argjson changed "$changed" --argjson b "$b" --arg src "$src" --argjson remote "$remote" --arg after "$after"
   local o=
   for o in $(deferred_overruns); do
     "$SCRIPT_DIR/gate-action.sh" approve "$RUN_DIR" "$o" --by "$by" >/dev/null \
       || die "approved, but could not resolve overrun gate #$o: gate-action.sh approve $RUN_DIR $o"
   done
   if [ -n "$issue" ]; then
-    gh issue close "$issue" -R "$(get -r .repo)" --comment "Approved by $by. PRs to main: one per $(jq -r .value <<<"$b") ($src$([ "$src" = guardrail ] && printf ', %s level' "$(jq -r .level <<<"$b")")).$([ -n "$why" ] && printf ' Why: %s' "$why")" >/dev/null \
+    gh issue close "$issue" -R "$(get -r .repo)" --comment "Approved by $by. PRs to main: one per $(jq -r .value <<<"$b") ($src$([ "$src" != guardrail ] || printf ', %s level' "$(jq -r .level <<<"$b")")).$([ -n "$why" ] && printf ' Why: %s' "$why")" >/dev/null \
       || die "approved in the state file, but could not close #$issue"
   fi
   [ -z "$KEPT_N" ] || echo "kept decision cards: #$KEPT_N for the Decision chat to review (needs-triage; it blocks nothing)"
@@ -1290,8 +1315,8 @@ auto_merge_on() {
 # the integration branch. The first merge that fails stops it there: an
 # auto-merge-stopped event, the PR and gh's reason, exit 1, and the PRs after
 # it left as they are. Safe to run again: merged PRs are skipped.
-merge_stack() {
-  local repo= main= ib= n= i= u= st= err= b= merged=
+merge_stack() { # [deadline]: with one, each PR's checks must pass first (#861)
+  local deadline=${1:-} repo= main= ib= n= i= u= st= err= b= merged= sha=
   repo=$(get -r .repo); main=$(main_branch); ib=$(integration_branch)
   n=$(get '(.end_gate.prs // []) | length')
   for ((i = 1; i <= n; i++)); do
@@ -1302,7 +1327,10 @@ merge_stack() {
     if [ "$i" -gt 1 ]; then
       err=$(gh pr edit "$u" -R "$repo" --base "$main" 2>&1 >/dev/null) || stop_merge "$i" "$u" "could not retarget it to $main: $err"
     fi
-    err=$(gh pr merge "$u" -R "$repo" --merge 2>&1 >/dev/null) || stop_merge "$i" "$u" "$err"
+    sha=
+    [ -z "$deadline" ] || wait_for_checks "$i" "$u" "$deadline"
+    # --match-head-commit: the commit merged is the one whose checks passed.
+    err=$(gh pr merge "$u" -R "$repo" --merge ${sha:+--match-head-commit "$sha"} 2>&1 >/dev/null) || stop_merge "$i" "$u" "$err"
     merged="$merged $u"
   done
   for b in $(get -r '(.end_gate.prs // [])[].branch'); do
@@ -1311,13 +1339,86 @@ merge_stack() {
       || echo "end-gate.sh: could not delete the merged branch $b; delete it by hand" >&2
   done
   apply 'event({event: "auto-merged", prs: ((.end_gate.prs // []) | map(.url))}; $now)'
-  echo "Merged the stack into $main (end_gate.auto_merge):${merged:- every PR had merged already}."
+  echo "Merged the stack into $main ($([ -n "$deadline" ] && echo "approve and merge" || echo end_gate.auto_merge)):${merged:- every PR had merged already}."
 }
 
 stop_merge() { # n url why
   apply 'event({event: "auto-merge-stopped", n: $n, url: $url, why: $why}; $now)' \
     --argjson n "$1" --arg url "$2" --arg why "$3"
   die "auto-merge stopped at PR $1 ($2): $3. The PRs after it are left open and the run has not ended; fix that and run end-gate.sh finish again, or merge the rest by hand"
+}
+
+# wait_for_checks <n> <url> <deadline>: returns once every check on the PR's
+# head has passed (or was skipped) and no workflow run on that commit is still
+# going, since a job that waits on another has no check yet, and not before the
+# grace period, since a check can register late; sets merge_stack's
+# sha. A failed or cancelled check stops the merge. So does a project with
+# workflows where none reports within the grace period. Still pending at the
+# deadline exits 19: nothing is merged, and finish again waits on.
+wait_for_checks() {
+  local n=$1 u=$2 deadline=$3 repo= out= bad= going= waiting=
+  local poll=${ARTISAN_CHECK_POLL_SECONDS:-30} grace=${ARTISAN_CHECK_GRACE_SECONDS:-120} start=$SECONDS err="$RUN_DIR/pr-checks.err"
+  repo=$(get -r .repo)
+  while :; do
+    sha=$(gh pr view "${u##*/}" -R "$repo" --json headRefOid -q .headRefOid 2>/dev/null) || sha=
+    # Its exit status says pending or failed too, so only the JSON is read.
+    out=$(gh pr checks "${u##*/}" -R "$repo" --json name,bucket 2>"$err") || true
+    # Only gh's own "no checks" is an empty list; a call that failed read nothing.
+    if ! jq -e 'type == "array"' <<<"$out" >/dev/null 2>&1; then
+      if grep -q "no checks reported" "$err"; then out='[]'; else out='[]'; sha=; fi
+    fi
+    bad=$(jq -r '[.[] | select(.bucket == "fail" or .bucket == "cancel") | .name] | join(", ")' <<<"$out")
+    [ -z "$bad" ] || stop_merge "$n" "$u" "checks did not pass: $bad"
+    going=
+    [ -z "$sha" ] || going=$(gh run list -R "$repo" --commit "$sha" --limit 100 --json status -q '[.[] | select(.status != "completed")] | length' 2>/dev/null) || going=
+    waiting=$(jq '[.[] | select(.bucket != "pass" and .bucket != "skipping")] | length' <<<"$out")
+    # Not before the grace period: a check can register after another passed.
+    if [ -n "$sha" ] && [ "$going" = 0 ] && [ "$waiting" -eq 0 ] && [ $((SECONDS - start)) -ge "$grace" ]; then
+      [ "$(jq length <<<"$out")" -eq 0 ] || return 0
+      compgen -G "$MAIN/.github/workflows/*.y*ml" >/dev/null || return 0
+      stop_merge "$n" "$u" "no check was reported on it, though the project has workflows (when none is expected, merge it by hand and run finish again)"
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "end-gate.sh: PR $n ($u): checks are still running; nothing more is merged. Run end-gate.sh finish again to wait on" >&2
+      exit 19
+    fi
+    sleep "$poll"
+  done
+}
+
+release_command() {
+  local f="$MAIN/.artisan-agent/config.yml"
+  [ -f "$f" ] || return 0
+  "$SCRIPT_DIR/config.sh" get end_gate.release_command --file "$f" | jq -r '. // empty' \
+    || die "could not read end_gate.release_command from $f"
+}
+
+# release_run: the project's release command, which tags and publishes, in a
+# fresh worktree of the default branch as merged. Once it has succeeded it is
+# not run again.
+release_run() {
+  local cmd= ref= wt= rc=0 sha=
+  [ -z "$(get -r '.end_gate.released.at // empty')" ] || return 0
+  cmd=$(release_command)
+  [ -n "$cmd" ] || die "the release was approved but end_gate.release_command is no longer set"
+  ref=$(main_branch)
+  if git -C "$MAIN" remote get-url origin >/dev/null 2>&1; then
+    git -C "$MAIN" fetch -q origin "$ref" >&2 || die "could not fetch origin $ref"
+    ref="origin/$ref"
+  fi
+  wt="$RUN_DIR/release-worktree"
+  git -C "$MAIN" worktree remove --force "$wt" >/dev/null 2>&1 || true
+  git -C "$MAIN" worktree add -q --detach "$wt" "$ref" >&2 || die "could not check out $ref to release it"
+  sha=$(git -C "$wt" rev-parse HEAD)
+  # Not a suite or check, so not at suite priority.
+  (cd "$wt" && bash -eo pipefail -c "$cmd") >&2 || rc=$?
+  git -C "$MAIN" worktree remove --force "$wt" >/dev/null 2>&1 || true
+  if [ "$rc" -ne 0 ]; then
+    apply 'event({event: "release-failed", commit: $sha, exit: $rc}; $now)' --arg sha "$sha" --argjson rc "$rc"
+    die "the release command failed (exit $rc) at ${sha:0:7}; the PRs are merged and the run has not ended. Fix it and run end-gate.sh finish again"
+  fi
+  apply '.end_gate.released = {commit: $sha, at: $now} | event({event: "released", commit: $sha}; $now)' --arg sha "$sha"
+  echo "Released ${sha:0:7} with end_gate.release_command."
 }
 
 # The tidy sweep (#427): once the run's PRs have merged, fast-forward the main
@@ -1343,9 +1444,17 @@ end_snapshot() {
 }
 
 cmd_finish() {
-  [ $# -eq 1 ] || usage
+  [ $# -ge 1 ] || usage
   open_run "$1"
-  local want= have= repo= t= bad=0 done_list= outside=0 via= auto=0
+  shift
+  local want= have= repo= t= bad=0 done_list= outside=0 via= auto=0 after= minutes=60
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --timeout-minutes) [ $# -ge 2 ] || usage; minutes=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  case "$minutes" in ''|*[!0-9]*) usage ;; esac
   # A rerun after the run ended retires the designs whose PRs have merged since (#396).
   if [ "$(status_word)" = ended ]; then
     waiting=
@@ -1367,7 +1476,12 @@ cmd_finish() {
     elif [ "$have" -lt "$want" ]; then refuse "$have of $want PRs cut; cut the rest first (end-gate.sh prs). The integration branch is not on $OUT_REF either; merges missing from it: $OUT_MISSING"
     fi
   fi
-  if [ "$outside" -eq 0 ] && [ "$have" -gt 0 ] && auto_merge_on; then merge_stack; auto=1; fi
+  after=$(get -r '.end_gate.after // empty')
+  if [ "$outside" -eq 0 ] && [ "$have" -gt 0 ]; then
+    if [ -n "$after" ]; then merge_stack $((SECONDS + minutes * 60)); auto=1
+    elif auto_merge_on; then merge_stack; auto=1; fi
+  fi
+  [ "$after" != release ] || release_run
   repo=$(get -r .repo)
   waiting=
   retire_designs || die "some designs are not retired; fix that and run end-gate.sh finish again"

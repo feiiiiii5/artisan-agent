@@ -130,7 +130,7 @@ percent_of() { # transcript window-or-empty -> "<percent> <used> <window>" or "u
     case "$model" in *'[1m]') window=$LARGE_WINDOW ;; esac
     [ "$used" -le "$window" ] || window=$LARGE_WINDOW
   fi
-  awk -v u="$used" -v w="$window" 'BEGIN { printf "%d %d %d\n", (u * 100) / w, u, w }'
+  awk -v u="$used" -v w="$window" 'BEGIN { printf "%d %d %d\n", (u * 100) / w, u, w }' # portable: numbers only
 }
 
 cmd_percent() {

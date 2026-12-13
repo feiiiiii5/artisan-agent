@@ -135,7 +135,7 @@ main_checkout_runtime: [.claude/orchestrator/]
 
 # Test selection (ADR 0008, #849). Setup proved the command: a broken test
 # inside the selection fails it, and a selection of one test runs only that test.
-selected_tests_command: bash plugins/artisan-agent/tests/run.sh --files {tests}
+selected_tests_command: bash plugins/artisan-agent/tests/run.sh -j 8 --files {tests}
 
 # Where the full suite writes its per-test results (ADR 0008, #846, #849):
 # tests/run.sh writes them as JUnit XML. Setup proved that a broken test shows

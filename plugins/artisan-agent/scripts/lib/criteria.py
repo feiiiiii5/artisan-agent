@@ -273,6 +273,50 @@ def after_merge_criterion(text):
     return " ".join(m.group("measure").lower().split()) if m else None
 
 
+# A measured criterion (#815): a time limit, a repeat count or a load
+# condition. It is met only by measuring, so it names the command that proves
+# it, in backticks; the worker records that command's output as its evidence.
+_NUM = r"(\d+(\.\d+)?|half\s+an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|sixty)"
+_UNIT = r"(ms|milliseconds?|s|secs?|seconds?|mins?|minutes?|h|hours?)\b(?!\s+(ago|old))"
+_TIMES = r"(\d+|two|three|four|five|ten|twenty|fifty|a\s+hundred)"
+MEASURES = [
+    ("a time limit", re.compile(r"(\b(under|within|less\s+than|faster\s+than|at\s+most|no\s+(more|longer|slower)\s+than)"
+                                r"|<=?|\u2264)\s*" + _NUM + r"[\s-]*" + _UNIT
+                                + r"|\b" + _NUM + r"[\s-]*" + _UNIT + r"\s+or\s+(less|faster|fewer)\b", re.I)),
+    ("a repeat count", re.compile(r"\b" + _TIMES + r"\s+(times|runs|passes)\s+(in\s+a\s+row|running|consecutively)\b"
+                                  r"|\b" + _TIMES + r"\s+consecutive\s+(times|runs|passes)\b"
+                                  r"|\b(passes|succeeds|green)\s+" + _TIMES + r"\s+times\b", re.I)),
+    ("a load condition", re.compile(r"\bunder\s+(heavy\s+|full\s+)?load\b|\bloaded\s+(machine|host|box)\b"
+                                    r"|\b(other|another|concurrent|parallel)\s+(test\s+)?(suites?|builds?)\s+((are\s+|is\s+)?running|runs?)\b", re.I)),
+]
+CODE = re.compile(r"`([^`]+)`")
+
+
+def proof_commands(text):
+    """The commands a criterion names: each backticked span that is a program
+    with arguments, or a script. A lone flag (`-j 8`) or name is not one."""
+    out = []
+    for span in CODE.findall(str(text)):
+        words = span.split()
+        if words and not words[0].startswith("-") and (len(words) > 1 or words[0].startswith("./") or SCRIPT.search(words[0])):
+            out.append(span.strip())
+    return out
+
+
+def measured_criterion(text):
+    """What a criterion measures ("a time limit", ...), else None. One the
+    merge gate or a person after merge checks is not the worker's to measure."""
+    if merge_gate_criterion(text) or after_merge_criterion(text):
+        return None
+    bare = " ".join(QUOTED.sub("x", str(text)).split())
+    return next((what for what, p in MEASURES if p.search(bare)), None)
+
+
+def unproven_lines(lines):
+    return [m.group(1) for m in map(BOX.match, lines)
+            if m and measured_criterion(m.group(1)) and not proof_commands(m.group(1))]
+
+
 def merge_gate_lines(lines):
     return [m.group(1) for m in map(BOX.match, lines) if m and merge_gate_criterion(m.group(1))]
 
@@ -438,6 +482,41 @@ def align(criteria, verdict, record):
     return out
 
 
+def squeezed(text):
+    return " ".join(str(text).split())
+
+
+def proof(acc, record):
+    """The contract's acceptance entries, each measured one that names a
+    command carrying the worker's recorded runs of it in evidence.checks, and
+    unmet with none. One a person or the merge gate checks is left alone."""
+    claims = entries(record)
+    for i, a in enumerate(acc):
+        c = a["criterion"]
+        commands = proof_commands(c) if measured_criterion(c) else []
+        if not commands or a.get("human") or a.get("gate"):
+            continue
+        w = find(claims, c)
+        if w is None and len(claims) == len(acc):
+            w = claims[i]
+        ran = (w or {}).get("evidence")
+        ran = ran.get("checks") if isinstance(ran, dict) else None
+        ran = [k for k in ran if isinstance(k, dict)
+               and any(squeezed(n) in squeezed(k.get("command", "")) for n in commands)
+               and str(k.get("result") or "").strip()] if isinstance(ran, list) else []
+        ev = dict(a["evidence"] if isinstance(a.get("evidence"), dict) else {})
+        if ran:
+            have = ev.get("checks") if isinstance(ev.get("checks"), list) else []
+            ev["checks"] = have + [k for k in ran if k not in have]
+        else:
+            a["met"] = False
+            why = "the worker's record holds no output of %s, the proof command the criterion names" % (
+                " or ".join("`%s`" % n for n in commands))
+            ev["why"] = "; ".join([str(ev["why"]), why] if ev.get("why") else [why])
+        a["evidence"] = ev
+    return acc
+
+
 def tick(evidence, body):
     met = {norm(e.get("criterion", "")) for e in entries(evidence) if e.get("met") is True or e.get("gate") is True}
     out = []
@@ -490,6 +569,11 @@ def main(argv):
         print(json.dumps(change(criteria, load(argv[2]))))
     elif cmd == "merge-gate" and len(argv) == 2:
         print(json.dumps(merge_gate_lines(sys.stdin.read().split("\n"))))
+    elif cmd == "proof" and len(argv) == 3:
+        # stdin: aligned acceptance entries; argv: the worker's record.
+        print(json.dumps(proof(json.load(sys.stdin), load(argv[2]))))
+    elif cmd == "unproven" and len(argv) == 2:
+        print(json.dumps(unproven_lines(sys.stdin.read().split("\n"))))
     elif cmd == "mark" and len(argv) == 3:
         sys.stdout.write(mark(load(argv[2]), sys.stdin.read()))
     elif cmd == "tick" and len(argv) == 3:

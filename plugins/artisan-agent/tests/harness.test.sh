@@ -219,24 +219,39 @@ test_no_fake_claude_stray_outlives_a_test_that_leaves_one() {
 
 # --- per-test durations (#169) ---
 
+# Only the two fast tests get injected seconds (#856): under load their real
+# time can pass the 1s test's. That one stays measured, and a sleep of 1s never
+# measures under 1 (0.9 allows for the clock's rounding), so it sorts first.
+# c over b is not name order.
+write_fast_secs() {
+  printf 'sample: test_b_fast 0.25\nsample: test_c_fails_fast 0.50\n' >"$TEST_TMPDIR/secs"
+}
+
+# assert_slow_first_order output: the durations list is a, c, b, and a's seconds
+# are measured ones.
+assert_slow_first_order() {
+  local times=
+  times=$(printf '%s\n' "$1" | sed -n '/^Seconds per test, slowest first:$/,$p' | sed 1d)
+  assert_eq "sample: test_a_slow
+sample: test_c_fails_fast
+sample: test_b_fast" "$(awk '{ print $2, $3 }' <<<"$times")" "slowest first: $1"
+  awk 'NR == 1 { exit !($1 >= 0.9) }' <<<"$times" || fail "the 1s test's seconds are under 0.9: $times"
+}
+
 test_tests_times_prints_each_tests_seconds_after_the_summary_slowest_first() {
-  local out= times=
-  out=$(TESTS_TIMES=1 "$TESTS_DIR/run.sh" "$FIXTURES/slow-first" 2>&1) || true
-  assert_contains "$out" "2 passed, 1 failed"
-  times=$(printf '%s\n' "$out" | sed -n '/^2 passed, 1 failed$/,$p' | sed 1d)
-  assert_eq "Seconds per test, slowest first:" "$(sed -n 1p <<<"$times")"
-  sed -n 2p <<<"$times" | grep -Eq '^ *[0-9]+(\.[0-9]+)? +sample: test_a_slow$' \
-    || fail "the 1s test is not listed first: $times"
-  assert_contains "$times" "sample: test_b_fast"
-  assert_contains "$times" "sample: test_c_fails_fast"
-  assert_eq 4 "$(printf '%s\n' "$times" | grep -c .)" "one line per test: $times"
+  local out=
+  write_fast_secs
+  out=$(TESTS_FAKE_SECS="$TEST_TMPDIR/secs" TESTS_TIMES=1 "$TESTS_DIR/run.sh" "$FIXTURES/slow-first" 2>&1) || true
+  assert_eq "Seconds per test, slowest first:" \
+    "$(printf '%s\n' "$out" | sed -n '/^2 passed, 1 failed$/,$p' | sed -n 2p)" "right after the summary: $out"
+  assert_slow_first_order "$out"
 }
 
 test_tests_times_lists_the_same_durations_under_parallel_jobs() {
   local out=
-  out=$(TESTS_TIMES=1 "$TESTS_DIR/run.sh" -j 3 "$FIXTURES/slow-first" 2>&1) || true
-  grep -A1 '^Seconds per test' <<<"$out" | sed -n 2p | grep -q 'sample: test_a_slow$' \
-    || fail "the 1s test is not listed first under -j 3: $out"
+  write_fast_secs
+  out=$(TESTS_FAKE_SECS="$TEST_TMPDIR/secs" TESTS_TIMES=1 "$TESTS_DIR/run.sh" -j 3 "$FIXTURES/slow-first" 2>&1) || true
+  assert_slow_first_order "$out"
 }
 
 test_without_tests_times_no_durations_are_printed_and_tests_never_see_it() {

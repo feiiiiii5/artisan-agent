@@ -69,10 +69,10 @@ for spec in "$@"; do
   jqs=$(cat "$log"/p.* | grep -cE '^execve\("[^"]*/jq",.* = 0$')
   a=$(now)
   run_test "$file" "$name" || rc=1
-  secs=$(awk -v a="$a" -v b="$(now)" 'BEGIN { printf "%.2f", b - a }')
+  secs=$(awk -v a="$a" -v b="$(now)" 'BEGIN { printf "%.2f", b - a }') # portable: numbers only
   printf '%s\t%s\t%s\t%s: %s\n' "$procs" "$jqs" "$secs" "$f" "$name"
   tp=$((tp + procs)) tj=$((tj + jqs))
-  ts=$(awk -v a="$ts" -v b="$secs" 'BEGIN { printf "%.2f", a + b }')
+  ts=$(awk -v a="$ts" -v b="$secs" 'BEGIN { printf "%.2f", a + b }') # portable: numbers only
 done
 printf '%s\t%s\t%s\t%s\n' "$tp" "$tj" "$ts" "total"
 exit "$rc"

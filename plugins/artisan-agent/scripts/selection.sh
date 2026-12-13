@@ -7,7 +7,7 @@
 #   selection.sh index                           the test index
 #   selection.sh risk --base REF [--head REF] --ticket FILE --out FILE
 #                     [--suite CMD] [--config FILE] [--risk-floor RISK]
-#                     [--tighten REASON] [--learned FILE]
+#                     [--tighten REASON] [--learned FILE] [--suite-in-checks]
 #                                                the change risk, and the tests
 #                                                it runs (the verifier's step)
 #   selection.sh shadow --base REF [--head REF] --ticket T --out FILE
@@ -61,7 +61,11 @@
 #   - what runs: high runs the full suite (CMD); otherwise the extra tests,
 #     less the floor and any that aren't test files, through
 #     selected_tests_command; none when there are none. In shadow mode
-#     nothing runs.
+#     nothing runs. With --suite-in-checks (#851) the verifier's recorded
+#     checks run the full suite anyway, so a high risk runs nothing here
+#     (ran: checks, command: the suite): the suite runs once, through
+#     checks.sh, and verify.sh judge copies its outcome from the checks'
+#     results into the record (ran: suite, exit_code, passed).
 # It writes one JSON record to --out (and prints it): mode, risk, reason,
 # judged ({risk, reason, tests, model, cost_usd}, or null), floors (the ones
 # that applied: {area | default | ticket | tightened, risk}), floor, tests (the extra tests),
@@ -144,7 +148,7 @@ guard_tests() {
     [ "$dir" = . ] && dir= || dir="$dir/"
     while read -r kind name rest; do
       [ "$kind" = guard ] && [ -n "$name" ] || continue
-      awk -v d="$dir" -v n="$name" 'index($0, d) == 1 {
+      awk -v d="$dir" -v n="$name" 'index($0, d) == 1 { # portable: a path, no newline
           b = substr($0, length(d) + 1)
           if (b !~ /\// && (b == n || index(b, n ".") == 1)) print
         }' "$tests"
@@ -312,7 +316,7 @@ area_floors() {
 }
 
 cmd_risk() {
-  local base= head=HEAD ticket= out= suite= config= tfloor= tighten= cfg= mode= stc= judged=null floors='[]' risk= reason=
+  local base= head=HEAD ticket= out= suite= config= tfloor= tighten= incheck=0 cfg= mode= stc= judged=null floors='[]' risk= reason=
   while [ $# -gt 0 ]; do
     case "$1" in
       --base|--head|--ticket|--out|--suite|--config|--risk-floor|--tighten|--learned)
@@ -324,6 +328,7 @@ cmd_risk() {
           --risk-floor) case "$2" in low|medium|high) tfloor=$2 ;; *) usage ;; esac ;;
         esac
         shift 2 ;;
+      --suite-in-checks) incheck=1; shift ;;
       *) usage ;;
     esac
   done
@@ -373,19 +378,21 @@ cmd_risk() {
   if [ "$mode" = shadow ]; then
     why="shadow mode: nothing extra runs"
   elif [ "$(jq -r .risk <<<"$rec")" = high ]; then
-    if [ -n "$suite" ]; then ran=suite command=$suite; else why="the risk is high, and no suite command was given"; fi
+    if [ "$incheck" = 1 ]; then ran=checks command=$suite why="the recorded checks run the full suite, so it runs once, there"
+    elif [ -n "$suite" ]; then ran=suite command=$suite; else why="the risk is high, and no suite command was given"; fi
   elif [ "$(jq '.tests | length' <<<"$rec")" -gt 0 ]; then
     ran=tests command=$(jq -r --arg c "$stc" '(.tests | map(@sh) | join(" ")) as $t
       | if ($c | contains("{tests}")) then $c | gsub("\\{tests\\}"; $t) else "\($c) \($t)" end' <<<"$rec")
   else
     why="no extra tests: the floor covers the change"
   fi
-  if [ "$ran" != none ]; then
+  if [ "$ran" != none ] && [ "$ran" != checks ]; then
     bash -c "$command" >"$log" 2>&1 || rc=$?
   fi
   jq --arg ran "$ran" --arg why "$why" --arg c "$command" --argjson rc "$rc" --arg log "$log" '
     . + {ran: $ran}
     + (if $ran == "none" then {why: $why}
+       elif $ran == "checks" then {why: $why, command: $c}
        else {command: $c, exit_code: $rc, passed: ($rc == 0), log: $log} end)' <<<"$rec" | tee "$out"
 }
 

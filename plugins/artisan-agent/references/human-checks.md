@@ -75,6 +75,12 @@ While a flag stands the plan can't be approved, as with a Human check flag. Each
 
 The plugin writes no such criterion itself: a rework ticket a gate opens carries no full-suite line.
 
+## Proof-command flags
+
+A criterion with a time limit ("runs in under a second"), a repeat count ("passes 10 times in a row") or a load condition ("with two other suites running") is met only by measuring, so it names the command that proves it, in backticks: a program with its arguments, or a script (#815). `to-plan.sh check` and `render` flag one that names none, and `check` refuses approval while the flag stands. Name the command in the ticket or relax the criterion, then graph again; or keep it with `--override-proof <ticket> "<criterion>" --why "<reason>"`, recorded as `proof_overrides`. The rule is `scripts/lib/criteria.py` `measured_criterion` and `proof_commands`. `plan.sh build` doesn't flag these.
+
+The worker records the named command's output in the criterion's `evidence.checks`, and `verify.sh judge` puts it in the verifier's evidence (`references/evidence-record.md`). The verifier never runs the measurement.
+
 ## Phrases
 
 A criterion containing any of these reads as needing a person. A project adds its own in `.artisan-agent/config.yml` under `human_check_phrases`.

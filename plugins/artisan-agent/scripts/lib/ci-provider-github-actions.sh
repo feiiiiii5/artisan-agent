@@ -124,7 +124,7 @@ op_log() {
     [ -n "$jid" ] || continue
     path="repos/$CI_REPO/actions/jobs/$jid/logs"
     raw=$(gh api --allow-escape-sequences "$path" 2>/dev/null) || raw=$(gh api "$path" 2>/dev/null) || continue
-    printf '%s\n' "$raw" | tr -d '\r' | LC_ALL=C sed $'1s/^\xef\xbb\xbf//' | ga_plain | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
+    printf '%s\n' "$raw" | tr -d '\r' | LC_ALL=C sed $'1s/^\xef\xbb\xbf//' | ga_plain | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }' # portable: a job name is one line
   done <<<"$jobs"
 }
 
@@ -137,7 +137,7 @@ op_test_report() {
   while IFS=$'\t' read -r jid name; do
     [ -n "$jid" ] || continue
     ann=$(gh api "repos/$CI_REPO/check-runs/$jid/annotations" --paginate --jq '.[].message // empty' 2>/dev/null) || continue
-    printf '%s\n' "$ann" | tr -d '\r' | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }'
+    printf '%s\n' "$ann" | tr -d '\r' | LC_ALL=C awk -v j="$name" '{ printf "%s\t\t%s\n", j, $0 }' # portable: a job name is one line
   done <<<"$jobs"
 }
 
@@ -531,15 +531,19 @@ op_secrets() {
     jq -Rnc --arg r "$2" '[inputs | {name: ., command: "gh secret set \(.) --repo \($r)"}]'
 }
 
-# runner-flags DIR [SLUG]: each workflow job breaking a runner rule, [{file,
-# job, rule, why}] (ga-runner-flags.py). With SLUG, a deploy job's environment
-# with no protection rules is flagged deploy-environment-unprotected.
+# runner-flags DIR [SLUG [RULES]]: each workflow job breaking a runner rule,
+# [{file, job, rule, why}] (ga-runner-flags.py). With SLUG, a deploy job's
+# environment with no protection rules is flagged
+# deploy-environment-unprotected. RULES is a standards file whose ## Runner
+# rules names pool labels and the runner picker.
 op_runner_flags() {
-  local f="" args=() raw="" env="" n="" c=0
+  local f="" args=() raw="" env="" n="" c=0 first=0
+  [ -z "${3:-}" ] || args+=("--rules=$3")
+  first=${#args[@]}
   for f in "$1"/.github/workflows/*.yml "$1"/.github/workflows/*.yaml; do
     [ -f "$f" ] && args+=("$f=.github/workflows/${f##*/}")
   done
-  [ ${#args[@]} -gt 0 ] || { echo '[]'; return 0; }
+  [ ${#args[@]} -gt "$first" ] || { echo '[]'; return 0; }
   raw=$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/ga-runner-flags.py" "${args[@]}") || return 1
   local out=""
   out=$(jq -c '[.[] | select(.rule != "deploy-environment")]' <<<"$raw")
@@ -557,17 +561,34 @@ op_runner_flags() {
   printf '%s\n' "$out"
 }
 
-# checklist [dir]: the CI checklist (#196, references/ci.md). Read-only: reads
-# the repo's workflows, test configs, .artisan-agent/config.yml and
-# CODING_STANDARDS.md `## Checks`, and prints one markdown table, an item per
-# row marked present, missing or n/a, with a one-line how-to and a link. The
-# detection is a heuristic over text: it says what the files show, and the
-# Artisan decides. A subshell, so its variables stay its own. Exit 2 when dir
-# is no directory.
-op_checklist() (
+# checklist [dir]: the CI checklist (#196, references/ci.md) as one markdown
+# table, an item per row marked present, missing or n/a, with a one-line how-to
+# and a link. checklist-items [dir]: the same items as JSON, [{item, anchor,
+# status, how}], for the CI skill to file the ones the Artisan names (#826).
+# Both are read-only (ga_checklist). Exit 2 when dir is no directory.
+op_checklist() {
+  local rows="" ref='${CLAUDE_PLUGIN_ROOT}/references/ci.md'
+  rows=$(ga_checklist "${1:-.}") || return $?
+  printf '| Item | Status | What the files show, or how | Reference |\n|---|---|---|---|\n'
+  [ -z "$rows" ] || while IFS=$'\t' read -r name status how anchor; do
+    printf '| %s | %s | %s | `%s#%s` |\n' "$name" "$status" "$how" "$ref" "$anchor"
+  done <<<"$rows"
+}
+
+op_checklist_items() {
+  local rows=""
+  rows=$(ga_checklist "${1:-.}") || return $?
+  jq -Rn '[inputs | select(length > 0) | split("\t") | {item: .[0], anchor: .[3], status: .[1], how: .[2]}]' <<<"$rows"
+}
+
+# ga_checklist [dir]: the checklist's items, one a line, "<item>\t<status>\t
+# <how>\t<anchor>". Reads the repo's workflows, test configs,
+# .artisan-agent/config.yml and CODING_STANDARDS.md `## Checks`. The detection
+# is a heuristic over text: it says what the files show, and the Artisan
+# decides. A subshell, so its variables stay its own.
+ga_checklist() (
 set +e +o pipefail
 
-ref='${CLAUDE_PLUGIN_ROOT}/references/ci.md'
 repo=${1:-.}
 [ -d "$repo" ] || { echo "checklist: no such directory: $repo" >&2; exit 2; }
 
@@ -592,10 +613,8 @@ have_wf=1
 [ -n "$wf" ] || have_wf=0
 
 # add <item> <present|missing|n/a> <one-line how> <reference anchor>
-rows=""
 add() { # name status how anchor
-  rows="$rows
-| $1 | $2 | $3 | \`$ref#$4\` |"
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"
 }
 
 # --- state of the items other items lean on ---
@@ -723,5 +742,4 @@ EOF2
   fi
 fi
 
-printf '| Item | Status | What the files show, or how | Reference |\n|---|---|---|---|%s\n' "$rows"
 )

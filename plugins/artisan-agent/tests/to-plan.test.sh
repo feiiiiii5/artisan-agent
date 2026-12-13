@@ -360,6 +360,36 @@ test_a_plan_issue_with_a_task_list_and_no_sub_issues_still_resolves() {
           body: "## Tickets\n- [ ] #1 (ticket 1)\n- [x] #2 (ticket 2)\n"}' >"$FAKE_GH_DIR/issue-70.json"
   local out=; out=$("$RS" --repo local/sample 70)
   assert_eq "1,2" "$(jq -r '.tickets | map(.number) | join(",")' <<<"$out")"
+  assert_eq '[{"plan":70,"body_only":[1,2],"sub_issue_only":[]}]' "$(jq -c .plan_differences <<<"$out")"
+}
+
+# A ticket under its spec can't also be a sub-issue of its plan, so it is only
+# in the plan body's "## Tickets" list (#818).
+test_a_plan_resolves_to_its_sub_issues_and_its_body_list_each_once() {
+  use_fake_gh
+  jq -n '{number: 70, id: 1070, title: "Plan 1: x", state: "open", labels: [{name: "plan"}],
+          body: "## Tickets\r\n- [ ] #2 (ticket 2)\r\n- [ ] #3 (ticket 3)\r\n- [ ] #3 (again)\r\n\r\n## Notes\r\n- [ ] #4 (not a ticket of this plan)\r\n"}' >"$FAKE_GH_DIR/issue-70.json"
+  echo '[1,2]' >"$FAKE_GH_DIR/sub_issues-70.json"
+  local out=; out=$("$RS" --repo local/sample 70)
+  assert_eq "1,2,3" "$(jq -r '.tickets | map(.number) | join(",")' <<<"$out")"
+  assert_eq "70,70,70" "$(jq -r '.tickets | map(.from) | join(",")' <<<"$out")"
+  assert_eq '[{"plan":70,"body_only":[3],"sub_issue_only":[1]}]' "$(jq -c .plan_differences <<<"$out")"
+}
+
+test_a_plan_whose_sub_issues_and_body_list_agree_reports_no_difference() {
+  scope_tracker
+  assert_eq '[]' "$("$RS" --repo local/sample "$P1" | jq -c .plan_differences)"
+}
+
+test_a_plan_with_more_than_one_page_of_sub_issues_resolves_to_all_of_them() {
+  use_fake_gh
+  local n=
+  for n in $(seq 101 131); do
+    jq -n --argjson n "$n" '{number: $n, id: $n, title: "t\($n)", state: "open", labels: [], body: ""}' >"$FAKE_GH_DIR/issue-$n.json"
+  done
+  jq -n '{number: 70, id: 1070, title: "Plan 1: x", state: "open", labels: [{name: "plan"}], body: ""}' >"$FAKE_GH_DIR/issue-70.json"
+  jq -nc '[range(101; 132)]' >"$FAKE_GH_DIR/sub_issues-70.json"
+  assert_eq 31 "$("$RS" --repo local/sample 70 | jq '.tickets | length')"
 }
 
 test_a_queued_request_plan_issue_is_not_a_plan_to_run() {
@@ -386,7 +416,8 @@ test_resolve_scope_refuses_bad_usage() {
 # A graph with experience_steps, ticket 1 citing "Checkout: Pick a plan".
 steps_graph() {
   sample_graph
-  jq '.experience_steps = ["Pick a plan", "Confirm payment"] | .tickets["1"].steps = ["Checkout: Pick a plan"]' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
+  jq '.experience_steps = ["Pick a plan", "Confirm payment"] | .tickets["1"].steps = ["Checkout: Pick a plan"]
+    | .tickets["1", "5"].acceptance += ["A built screenshot of each changed step is captured"]' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
   "$TP" propose --graph "$GRAPH" --budget 6 >"$PLANS"
 }
 
@@ -410,6 +441,24 @@ test_check_passes_when_every_step_is_cited_or_there_is_no_experience_section() {
   jq 'del(.experience_steps)' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
   "$TP" check "$PLANS" --graph "$GRAPH"
   jq '.experience_steps = []' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
+  "$TP" check "$PLANS" --graph "$GRAPH"
+}
+
+# A ticket that cites journey steps needs a built-screenshot criterion, or the
+# judge passes it with no screenshot (#825).
+test_check_flags_a_journey_step_ticket_with_no_built_screenshot_criterion() {
+  steps_graph
+  jq '.tickets["5"].steps = ["Checkout: Confirm payment"] | .tickets["5"].acceptance |= map(select(test("built screenshot") | not))' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
+  local out=""
+  assert_status 1 "$TP" check "$PLANS" --graph "$GRAPH"
+  out=$("$TP" check "$PLANS" --graph "$GRAPH" 2>&1 || true)
+  assert_contains "$out" "## Needs your attention"
+  assert_contains "$out" "| #5 ("
+  assert_not_contains "$out" "| #1 ("
+  assert_contains "$out" "not ready to approve: 1 journey-step ticket(s) with no built-screenshot criterion"
+  assert_contains "$("$TP" render "$PLANS" --graph "$GRAPH")" "no built-screenshot criterion"
+  # The criterion the judge reads (verify.sh), in either spelling, clears it.
+  jq '.tickets["5"].acceptance += ["A Built-Screenshot of each changed step is captured"]' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
   "$TP" check "$PLANS" --graph "$GRAPH"
 }
 

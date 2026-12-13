@@ -60,6 +60,7 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
+. "$ROOT/scripts/lib/config-lib.sh"   # the Agent standards repo's cached clone
 GUARD=$ROOT/guard
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 HOME_DIR=${ARTISAN_INDIVIDUAL_HOME:-$CFG/artisan-agent}
@@ -490,7 +491,7 @@ set_config_key() {
   q=$(printf '%s' "$3" | sed "s/'/''/g")
   t=$(mktemp "${TMPDIR:-/tmp}/artisan-cfg.XXXXXX")
   if grep -q "^$key:[[:space:]]*\$" "$f"; then
-    KV_LINE="$key: '$q'" awk -v k="$key" '$0 ~ "^" k ":[[:space:]]*$" { print ENVIRON["KV_LINE"]; next } { print }' "$f" >"$t"
+    KV_LINE="$key: '$q'" awk -v k="$key" '$0 ~ "^" k ":[[:space:]]*$" { print ENVIRON["KV_LINE"]; next } { print }' "$f" >"$t" # portable: single-line values
   else
     { cat "$f"; printf "%s: '%s'\n" "$key" "$q"; } >"$t"
   fi
@@ -617,7 +618,7 @@ cmd_apply() {
     elif [ -n "$cur_wf" ]; then
       echo "kept: .artisan-agent/config.yml names the gate workflow $cur_wf; change ci_gate.workflow by hand if you want $gate_wf"
     else
-      awk -v wf="$gate_wf" '
+      awk -v wf="$gate_wf" ' # portable: single-line values
         /^ci_gate:[[:space:]]*$/ { print; blk = 1; seen = 1; next }
         blk && /^  workflow:[[:space:]]*$/ { print "  workflow: " wf; done = 1; next }
         blk && /^[^ ]/ { if (!done) print "  workflow: " wf; done = 1; blk = 0 }
@@ -690,7 +691,7 @@ cmd_apply() {
       jq -r '"tracker:\n  board:\n    owner: \(.owner | tojson)\n    number: \(.number)\n    fields_at_filing: [\((.fields_at_filing // []) | map(tojson) | join(", "))]"' <<<"$board" >"$tmp/board.yml"
       if grep -q '^tracker:' "$f"; then
         # The template's "tracker:" block (board: {}) gives way to the board.
-        awk -v blk="$tmp/board.yml" '
+        awk -v blk="$tmp/board.yml" ' # portable: single-line values
           /^tracker:/ { while ((getline l < blk) > 0) print l; skip = 1; next }
           skip && /^[[:space:]]/ { next }
           { skip = 0; print }' "$f" >"$tmp/config.yml"
@@ -827,7 +828,7 @@ EOT
     echo "changed: created $VOICE"
   fi
   if ! grep -qsxF "$VOICE_IMPORT" "$f"; then
-    awk -v p="$POINTER" -v imp="$VOICE_IMPORT" '{ print } !done && index($0, p) { print imp; done = 1 }' "$f" >"$tmp/agents.md"
+    awk -v p="$POINTER" -v imp="$VOICE_IMPORT" '{ print } !done && index($0, p) { print imp; done = 1 }' "$f" >"$tmp/agents.md" # portable: single-line values
     cp "$tmp/agents.md" "$f"
     echo "changed: ${f##*/} imports $VOICE"
   fi
@@ -1241,8 +1242,27 @@ cmd_finish() {
 
 provider_op() { "$ROOT/scripts/ci-provider.sh" --provider "$OUT_PROVIDER" "$@"; }
 
+# team_standards repo answers: the CODING_STANDARDS.md of the team's Agent
+# standards repo (the answers' team_repo, else the config's), whose
+# ## Runner rules the runner check reads (#819). Empty with no such repo or
+# file; a repo that can't be read is said on stderr, never passed over.
+team_standards() {
+  local std= dir= cfg=$1/.artisan-agent/config.yml
+  std=$(jq -r '.team_repo // ""' "$2")
+  if [ -z "$std" ] && [ -f "$cfg" ]; then
+    std=$("$ROOT/scripts/config.sh" get agent_standards_repo --file "$cfg" | jq -r '. // ""')
+  fi
+  [ -n "$std" ] || return 0
+  dir=$(standards_dir "$std")
+  if ! standards_clone "$std" || ! GIT_TERMINAL_PROMPT=0 git -C "$dir" fetch -q origin 2>/dev/null; then
+    echo "project-setup.sh: could not read $std's runner rules; only runs-on: self-hosted is checked" >&2
+    return 0
+  fi
+  git -C "$dir" show origin/HEAD:CODING_STANDARDS.md 2>/dev/null || true
+}
+
 outside_plan() { # repo answers -> the plan JSON
-  local repo=$1 answers=$2 org= vis= approvals= wf= slug= state=ok owner= settings=null ruleset=null checks='[]' transfer=null secrets='[]' flags= cfg=
+  local repo=$1 answers=$2 org= vis= approvals= wf= slug= state=ok owner= settings=null ruleset=null checks='[]' transfer=null secrets='[]' flags= cfg= rules=
   org=$(jq -r '.team_org // ""' "$answers")
   vis=$(jq -r '.team_defaults.visibility // "private"' "$answers")
   approvals=$(jq -r '.team_defaults.required_approvals // 0' "$answers")
@@ -1269,7 +1289,10 @@ outside_plan() { # repo answers -> the plan JSON
     [ -z "$org" ] || slug=$org/$(basename "$(cd "$repo" && pwd)")
     secrets=$(provider_op secrets "$repo" "${slug:-OWNER/NAME}")
   fi
-  flags=$(provider_op runner-flags "$repo" ${slug:+"$slug"}) || die "could not read the workflows' runners"
+  rules=$(mktemp)
+  team_standards "$repo" "$answers" >"$rules"
+  flags=$(provider_op runner-flags "$repo" "$slug" "$rules") || { rm -f "$rules"; die "could not read the workflows' runners"; }
+  rm -f "$rules"
   jq -nc --arg state "$state" --arg slug "$slug" --arg vis "$vis" --argjson approvals "$approvals" \
     --argjson checks "$checks" --argjson settings "$settings" --argjson ruleset "$ruleset" \
     --argjson transfer "$transfer" --argjson secrets "$secrets" --argjson flags "$flags" '

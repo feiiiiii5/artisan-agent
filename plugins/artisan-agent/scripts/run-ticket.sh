@@ -205,13 +205,13 @@ fi
 # ------------------------------------------------------------------ runner
 
 started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-max_budget=$(awk -v e="$estimate" 'BEGIN { printf "%.2f", e * 2 }')
+max_budget=$(awk -v e="$estimate" 'BEGIN { printf "%.2f", e * 2 }') # portable: numbers only
 if [ -z "$max_turns" ]; then
   max_turns=$(awk -v e="$estimate" -v per="$TURNS_PER_DOLLAR" -v min="$MIN_TURNS" \
-    'BEGIN { t = e * per; if (t > int(t)) t = int(t) + 1; if (t < min) t = min; print t }')
+    'BEGIN { t = e * per; if (t > int(t)) t = int(t) + 1; if (t < min) t = min; print t }') # portable: numbers only
 fi
 if [ -z "$deadline_seconds" ]; then
-  deadline_seconds=$(awk -v m="$expected_minutes" 'BEGIN { s = m * 2 * 60; if (s > int(s)) s = int(s) + 1; print s }')
+  deadline_seconds=$(awk -v m="$expected_minutes" 'BEGIN { s = m * 2 * 60; if (s > int(s)) s = int(s) + 1; print s }') # portable: numbers only
 fi
 
 child= code= reason= recorded= stop_requested= deadline_now=
