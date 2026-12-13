@@ -41,12 +41,21 @@
 #       (gate-plan.sh names them all). They are recorded on the ticket and its
 #       end gate packet shows them under "Risk". No risk gate is opened: an
 #       urgent ticket has no dependents in the run to hold. 2: an unknown test.
+#   lever.sh decide <run-dir> <decision-id> <choice> [state.sh decide's options]
+#       answer a waiting decision. With no lock holder it is applied at once,
+#       as state.sh decide does; while a wave's orchestrator holds the lock it
+#       is left in levers/decide-<id>.json and that orchestrator's next sweep
+#       applies it. retry on a blocked ticket's exception decision queues the
+#       ticket for a fresh worker with --note as steering and one more attempt.
+#       Refused, with no lever file: 6, the decision is not waiting, has an
+#       open exception gate or is answered by another command; 2, the choice is
+#       not one for its kind, or a retry has no --note.
 #   lever.sh pending <run-dir>
 #       the urgent tickets still to dispatch, one per line (the orchestrator
 #       reads this after every sweep).
 #
 # A request made while a wave's orchestrator holds the state lock is left in
-# levers/<kind>-<ticket>.json and joins the run at that orchestrator's next
+# levers/<kind>-<ticket>.json (decide-<id>.json) and joins the run at that orchestrator's next
 # sweep (sweep.sh); the command says so.
 #
 # Exit status: 0 ok, 1 error, 2 usage, 3 the state lock is held (the request
@@ -264,6 +273,28 @@ cmd_add() { # kind run-dir ticket ...
   esac
 }
 
+cmd_decide() {
+  open_run "${1:-}"
+  local id="${2:-}" choice="${3:-}" no= req= rc=0 err=
+  state_is_uint "$id" && [ -n "$choice" ] || usage
+  shift 3
+  state_decision_record "$choice" "$@"
+  no=$(get -r --argjson id "$id" --argjson d "$DECISION_RECORD" \
+    "$STATE_JQ_DEFS"'decide_refusal($id; $d) | "\(.code) \(.why)"')
+  [ -z "$no" ] || state_die "${no%% *}" "lever.sh: ${no#* }"
+  err=$("$SCRIPT_DIR/state.sh" decide "$RUN_DIR" "$id" "$choice" "$@" 2>&1) || rc=$?
+  case "$rc" in
+    0) echo "decision $id answered: $choice." ;;
+    3) mkdir -p "$RUN_DIR/levers"
+       req="$RUN_DIR/levers/decide-$id.json"
+       jq -n --argjson id "$id" --argjson d "$DECISION_RECORD" --argjson now "$(state_now)" \
+         '{decision: $id, record: $d, at: $now}' >"$req.tmp.$$"
+       mv "$req.tmp.$$" "$req"
+       echo "recorded in levers/: the orchestrator holds the state lock and answers decision $id ($choice) at its next sweep." ;;
+    *) printf '%s\n' "$err" >&2; exit "$rc" ;;
+  esac
+}
+
 cmd_pending() {
   open_run "${1:-}"
   get -r '.tickets | to_entries[] | select(.value.urgent == true and .value.status == "queued") | .key'
@@ -276,6 +307,7 @@ case "$cmd" in
   steer) cmd_steer "$@" ;;
   add) cmd_add add "$@" ;;
   urgent) cmd_add urgent "$@" ;;
+  decide) cmd_decide "$@" ;;
   pending) [ $# -eq 1 ] || usage; cmd_pending "$@" ;;
   *) usage ;;
 esac

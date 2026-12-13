@@ -1513,7 +1513,7 @@ cmd_dispatch() {
        ($p.expected.minutes // 30), ($p.model // ""), ($p.caps.max_turns // ""), ($p.caps.deadline_seconds // ""),
        (.waves | last | .plugin_version // "unknown"),
        (($k.answers // []) | length), lines($k.answers[]? | "  - #\(.question): \(.answer)"),
-       (($k.notes // []) | length), lines($k.notes[]? | "  - \(.note) (exception gate #\(.issue))"),
+       (($k.notes // []) | length), lines($k.notes[]? | "  - \(.note)\(if .issue then " (exception gate #\(.issue))" else "" end)"),
        (($k.criteria_changes // []) | length),
        lines($k.criteria_changes[]?
          | "  - \(.criterion): " + (if .action == "rewrite" then "now reads: \(.as)"
@@ -1608,9 +1608,10 @@ EOF
     printf -- '- The Artisan has answered what blocked an earlier attempt; treat each answer as decided, and continue from the branch:\n' >>"$prompt"
     printf '%s' "${answers%x}" >>"$prompt"
   fi
-  # Notes the Artisan gave at an exception gate ("retry with notes", gate-action.sh).
+  # Notes the Artisan gave on a retry: at an exception gate (gate-action.sh retry)
+  # or on its decision (lever.sh decide, #920).
   if [ "$n_notes" -gt 0 ]; then
-    printf -- '- The Artisan sent this ticket back with notes at its exception gate; follow them:\n' >>"$prompt"
+    printf -- '- The Artisan sent this ticket back with notes on a retry; follow them:\n' >>"$prompt"
     printf '%s' "${notes%x}" >>"$prompt"
   fi
   # Criteria the Artisan changed at an exception gate

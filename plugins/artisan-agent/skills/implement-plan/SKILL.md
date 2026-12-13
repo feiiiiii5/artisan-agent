@@ -166,6 +166,7 @@ While a run holds the lock, `/implement-plan add <tickets>` and `/implement-plan
 - **Add:** one plan step per added ticket (model, estimate, as in step 2), shown as `lever.sh add`'s one-line approval (model, estimate, new run budget). On the Artisan's yes, `lever.sh add … --expected-files … --approve` (it refuses without expected files, as a planned ticket has them, and refuses a directory among them; show the Artisan its warning when the ticket overlaps most of the queue): it joins the next wave ahead of lower-priority tickets.
 - **Urgent:** marking a ticket `urgent` is its approval: `lever.sh urgent`. Work out which escalation tests the ticket meets, as the plan step does, and pass them as `--escalation a,b` (names and rules in `${CLAUDE_PLUGIN_ROOT}/references/run-levers.md`); without it the end gate packet says "No escalation tests met". It dispatches at once on the one extra slot, from `main`; ship it through `end-gate.sh urgent-open`, `urgent-approve`, `urgent-cut` and, after the Artisan merges the PR, `urgent-finish`.
 - **Steer:** when the Artisan wants to change what a worker is doing, `lever.sh steer <run> <ticket> --note "…"`, then dispatch it again. It is steering, not a failed attempt.
+- **Decide:** answer a waiting decision while the wave runs with `lever.sh decide <run> <id> <choice> [--note "…"]`; the orchestrator's next sweep applies it (`${CLAUDE_PLUGIN_ROOT}/references/run-levers.md`, "Deciding").
 
 ### Design tweaks during a run
 

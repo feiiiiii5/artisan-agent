@@ -432,7 +432,7 @@ test_a_worker_gets_a_name_and_accepts_messages_from_other_sessions() {
   wait_for_file "$EXIT_RECORD"
   assert_contains "$(cat "$FAKE_CLAUDE_ARGS")" "[--name]
 [worker-46]"
-  assert_contains "$(cat "$FAKE_CLAUDE_ARGS")" '[{"crossSessionInbound":"accept"}]'
+  assert_contains "$(cat "$FAKE_CLAUDE_ARGS")" '"crossSessionInbound":"accept"'
 }
 
 test_an_orchestrator_or_verifier_gets_the_name_it_is_given_and_its_exit_record_keeps_it() {
@@ -570,4 +570,35 @@ test_a_brief_has_no_findings_list_when_the_run_filed_none() {
   case "$(cat "$RUN/workers/46.1/prompt.md")" in
     *same_as*) fail "a run with no filed findings listed some" ;;
   esac
+}
+
+# #902: a worker's Stop hook keeps it from ending without its result file.
+blocks() { grep -c '"block"' "$TEST_TMPDIR/stop.log" || true; }
+
+test_a_worker_that_stops_without_its_result_file_is_told_to_continue() {
+  setup_run
+  export FAKE_CLAUDE_STOP_LOG="$TEST_TMPDIR/stop.log" FAKE_CLAUDE_WRITE_AFTER=1
+  launch stop-hook
+  wait_for_file "$EXIT_RECORD"
+  assert_eq 1 "$(blocks)"
+  assert_contains "$(head -1 "$TEST_TMPDIR/stop.log" | jq -r .reason)" "$(cd "$RUN" && pwd)/results/46.1.result.json"
+}
+
+test_a_worker_that_wrote_its_result_file_stops_normally() {
+  setup_run
+  export FAKE_CLAUDE_STOP_LOG="$TEST_TMPDIR/stop.log" FAKE_CLAUDE_WRITE_AFTER=0
+  launch stop-hook
+  wait_for_file "$EXIT_RECORD"
+  assert_eq 0 "$(blocks)"
+  assert_eq "completed -" "$("$PLUGIN_ROOT/scripts/classify-worker.sh" "$RUN" 46)"
+}
+
+test_after_the_refusal_limit_the_session_ends() {
+  setup_run
+  export FAKE_CLAUDE_STOP_LOG="$TEST_TMPDIR/stop.log"
+  launch stop-hook
+  wait_for_file "$EXIT_RECORD"
+  assert_eq 5 "$(blocks)"
+  assert_eq exited "$(field "$EXIT_RECORD" reason)"
+  [ -f "$RUN/workers/46.1/stop-hook.gave-up" ] || fail "the hook left no mark that it gave up"
 }
