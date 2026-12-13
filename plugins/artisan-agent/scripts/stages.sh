@@ -12,7 +12,7 @@
 # A ticket's stages come from the event log (references/state-file.md, "The
 # event log"), in order:
 #   queued              from the run's start (its `integration` event) or the
-#                       ticket's `work-added`, and after a `failed` attempt
+#                       ticket's `work-added` or `urgent-added`, and after a `failed` attempt
 #                       that went back to the queue or a failed verdict
 #   building            from `dispatch` to `result` (or `failed`)
 #   hand_in_checks, worker_ci
@@ -74,7 +74,7 @@ STAGES_JQ='
     elif .event == "merge-batch-ended" then
       (if ((.left_out // []) + (.not_merged // []) | map(tostring) | index($t)) != null then "waiting_for_gate" else null end)
     elif .event == "failed" then (if (.next // "queued") == "queued" then "queued" else "waiting_on_review" end)
-    elif .event == "work-added" then "queued"
+    elif .event == "work-added" or .event == "urgent-added" then "queued"
     else null end;
   def concerns($t): (.ticket // null | tostring) == $t or ((.tickets // []) | map(tostring) | index($t)) != null;
   def open_status: . == "queued" or . == "in_flight" or . == "returned" or . == "blocked";
@@ -125,7 +125,7 @@ STAGES_JQ='
   | (first($ev[] | select(.event == "integration") | .at) // ($ev[0].at // $now)) as $runstart
   | [$s.plan.scope[] | tostring] as $scope
   | [$scope[] as $t | ($s.tickets[$t] // {}) as $k
-     | (first($ev[] | select(.event == "work-added" and ((.ticket | tostring) == $t)) | .at) // $runstart) as $start
+     | (first($ev[] | select((.event == "work-added" or .event == "urgent-added") and ((.ticket | tostring) == $t)) | .at) // $runstart) as $start
      | ($s | timeline($t; $start; $now)) as $tl
      | ($k.status // "queued" | open_status) as $open
      | (($tl | last) as $l
@@ -205,7 +205,8 @@ SLOW_JQ='
          | if $i == null then . + [{cause: $f.cause, of: [$f]}] else .[$i].of += [$f] end)
      | .[] | "failed, \(.cause): " + (.of | map("#\(.t) (attempt \(.attempt))") | join(", "))),
     ([$scope[] as $t
-      | select(any($s.tickets[$t].verifications[]?; (.reason // "") | test("failed deadline"))) | "#\($t)"]
+      | select(any($s.tickets[$t].verifications[]?;
+          .stopped_at_deadline == true or ((.reason // "") | test("failed deadline")))) | "#\($t)"]
      | select(length > 0) | "verifier stopped at its deadline: " + join(", ")),
     ($suites[] | ($s.tickets[.ticket] // {}) as $k
      | select($k.status == "in_flight" and $k.attempts == .attempt and $now - .started > $suite_after)

@@ -161,9 +161,10 @@ test_a_red_suite_is_named_by_its_failing_tests_or_that_it_named_none() {
 
 test_verifiers_stopped_at_their_deadline_are_listed() {
   init_run
-  set_state '.tickets["11"].verifications = [{attempt: 1, verdict: "error", reason: "the verifier ended failed deadline"}]'
+  set_state '.tickets["11"].verifications = [{attempt: 1, verdict: "error", reason: "the verifier ended failed deadline"}]
+    | .tickets["12"].verifications = [{attempt: 1, verdict: "fail", stopped_at_deadline: true}]'
   assert_eq "Slow:
-- verifier stopped at its deadline: #11" "$(slow)"
+- verifier stopped at its deadline: #11, #12" "$(slow)"
 }
 
 suite_mark() { # ticket.attempt started pid
@@ -187,7 +188,7 @@ test_a_worker_in_a_full_suite_run_over_ten_minutes_is_listed_with_its_minutes() 
 
 test_an_urgent_ticket_pending_past_one_sweep_is_listed() {
   init_run '["10"]'
-  set_state '.events = [{seq: 1, at: 1000, event: "integration"}, {seq: 2, at: 3280, event: "work-added", ticket: "10"}]
+  set_state '.events = [{seq: 1, at: 1000, event: "integration"}, {seq: 2, at: 3280, event: "urgent-added", ticket: "10"}]
     | .tickets["10"].urgent = true'
   assert_eq "Slow:
 - urgent, not dispatched: #10 for 12m" "$(slow)"

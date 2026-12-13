@@ -1053,6 +1053,7 @@ test_v_a_verifier_stopped_at_its_deadline_after_judging_a_criterion_unmet_fails_
   assert_eq 6 "$JUDGE_STATUS"
   assert_contains "$JUDGE_OUT" "It says hi"
   assert_eq 1 "$(state_get '.tickets["1"].failures | length')"
+  assert_eq true "$(state_get '.tickets["1"].verifications[0].stopped_at_deadline')"
   # The checks it never ran are recorded ones, and the evidence says so.
   assert_contains "$(state_get '.tickets["1"].evidence.checks.fallback')" "stopped at its deadline"
 }
