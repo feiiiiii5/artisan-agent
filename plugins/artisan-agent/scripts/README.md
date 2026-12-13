@@ -7,6 +7,7 @@ One entry per line: a command, flag or exit code gets a table row or a list line
 | Script | Does | Returns |
 |---|---|---|
 | `run-ticket.sh` | Launches one capped headless worker (or, with `--role orchestrator`, a wave's orchestrator; with `--role verifier`, a ticket's verifier) detached; always leaves an exit record. An orchestrator's runner judges its exit (`wave.sh judge-exit`) just before its exit record lands (#184). `--name` names an orchestrator's or verifier's session (`claude --name`, kept in its exit record, #189); a worker is always `worker-<ticket>`. Refuses to launch into a run folder with no state file (exit 4) | the runner's PID, at once |
+| `worker-stop-hook.sh` | A worker's Stop hook, installed by `run-ticket.sh` through `--settings`: without the ticket's result file it blocks the stop and names the file, 5 times at most, then writes `workers/<t>.<n>/stop-hook.gave-up` and lets the session end; `sweep.sh` names the hook in that failed attempt's reason (#902; `tests/run-ticket.test.sh`, `tests/sweep.test.sh`) | the block decision, or nothing; exit 0, or 2 on bad usage |
 | `wait-any.sh` | Blocks in the foreground until a run's files change, or a timeout (`--timeout`, default 110, at most 590 seconds: one orchestrator turn waits on every worker, verifier and merge gate at once) | `new`, `grew` or `changed <path>` lines; 124 on timeout, 2 on bad usage |
 | `classify-worker.sh` | Judges one attempt from its files; `--exit-record PATH` reads the exit record from PATH (an orchestrator's runner judging its exit before the record lands, #184) | `<status> <reason>` |
 | `sweep.sh repair <run-dir> [--dry-run]` | Mends a run hit by the stream-json miscount (#151), where every finished worker was judged crashed: rebuilds an empty `output.json` from the saved `stream.jsonl`, takes back each failed attempt that now classifies as completed (the failure moves to `tickets.<t>.repaired`, the attempt is given back, its cost recorded, the ticket returned with its result), decides a queued exception "resolved by repair", and names the command that closes an open exception gate (`gate-action.sh repaired`). Running it again changes nothing; it never runs the guard. `--dry-run` (#154) takes no lock and writes nothing (it repairs a scratch copy), prints the lines the real repair would, ends "dry run: nothing written": run it first, then repair | lines; 0 ok, 1 error, 2 usage, 3 the lock is held |
@@ -72,6 +73,7 @@ All paths are inside `.artisan-agent/runs/<run-id>/`. `<t>` is the ticket, `<n>`
 | `merges/<t>.<n>.g<k>.gate.pid`, `.gate.log`; `merges/<t>.<n>.suite.log` | the gate's runner; the local suite | the runner's pid and log; the suite's output |
 | `workers/<t>.<n>/runner.pid` | runner | the runner's PID, for the sweep |
 | `workers/<t>.<n>/session.pgid` | runner | the session's process group id: the sweep keeps the ticket in flight while any process of the group lives, even after the runner is gone (#792) |
+| `workers/<t>.<n>/stop-hook.refusals`, `stop-hook.gave-up` | a worker's Stop hook (`worker-stop-hook.sh`) | the count of stops it refused; `gave-up` holds that count once it let the session end without a result file, and the sweep names the hook in the failure reason (#902) |
 | `workers/<t>.<n>/output.json` | the runner | the stream's final `result` event (what `--output-format json` printed), including its result text |
 | `workers/<t>.<n>/stream.jsonl` | `claude --output-format stream-json --verbose` | the session's whole event stream |
 | `workers/<t>.<n>/usage.json` | the runner | the latest `rate_limit_event`, per window, with the time the runner received it (the usage guard reads it); `rate_limits: null` and `no_plan_windows: true` when the events carry no five-hour or seven-day window (an account with no plan windows, #251) |
@@ -435,7 +437,7 @@ The rest of the `verify.sh judge <run-dir> <ticket>` row, one clause per line:
 
 ## Findings
 
-`findings.sh` relays what one worker found to the workers it concerns, and files it when they have finished. The flow: `references/findings.md`. Tested in `tests/findings.test.sh`. `run-ticket.sh` starts every worker with `--name worker-<ticket>` and `--settings '{"crossSessionInbound":"accept"}'` so a relay reaches it.
+`findings.sh` relays what one worker found to the workers it concerns, and files it when they have finished. The flow: `references/findings.md`. Tested in `tests/findings.test.sh`. `run-ticket.sh` starts every worker with `--name worker-<ticket>` and `--settings` holding `"crossSessionInbound":"accept"`, so a relay reaches it.
 
 | Command | Does | Exit status |
 | :- | :- | :- |
