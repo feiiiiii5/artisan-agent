@@ -56,9 +56,10 @@
 #       move a run onto a new plugin version, or to make the orchestrator act
 #       on something it missed. It writes relaunch.json in the run folder,
 #       waits until no wave.sh merge or resolved is running (the merge hold,
-#       merge.hold), no conflict waits on its resolution (resolve.outcome
-#       pending; the hold stays free so resolved can finish it) and no local
-#       merge gate runs (a detached CI gate may keep running), stops the orchestrator's runner, waits for its exit and
+#       merge.hold), no conflict waits on this orchestrator's resolution
+#       (resolve.outcome pending; the hold stays free so resolved can finish
+#       it) and no local merge gate runs (a detached CI gate may keep
+#       running), stops the orchestrator's runner, waits for its exit and
 #       runs this script's launch. The exit is judged clean (exit.relaunch, a
 #       relaunch event): no restart is counted and no decision queued. The
 #       new orchestrator is named "(relaunched)" and told to dispatch the
@@ -3363,8 +3364,11 @@ local_gate_running() {
 
 # A conflict wave.sh merge left in progress (exit 11) that resolved has not
 # yet finished: the merge is still under way in the integration worktree.
+# Only the running orchestrator's count: one an earlier orchestrator left
+# behind has no session to finish it, and the next merge abandons it.
 resolution_pending() {
-  [ "$(get '[.tickets[] | select(.resolve.outcome? == "pending")] | length > 0')" = true ]
+  [ "$(get '(.orchestrators // [] | last | .launched_at // 0) as $since
+    | [.tickets[] | select(.resolve.outcome? == "pending" and .resolve.at >= $since)] | length > 0')" = true ]
 }
 
 cmd_relaunch() {
@@ -3393,7 +3397,7 @@ cmd_relaunch() {
   # pending for /artisan-agent:resolve-conflicts, no local gate. The hold is
   # let go while one is unfinished, so the orchestrator's resolved can finish it.
   echo "wave.sh: relaunch: waiting for the orchestrator's safe point (no merge in progress)" >&2
-  local busy="a merge"
+  local busy=""
   while :; do
     if merge_hold_take 0; then
       if resolution_pending; then busy="a pending conflict resolution"

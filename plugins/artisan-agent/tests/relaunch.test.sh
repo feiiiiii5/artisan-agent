@@ -78,6 +78,15 @@ test_rl_a_relaunch_waits_for_a_merge_in_progress_before_stopping_the_orchestrato
   assert_eq 2 "$(state_get '.orchestrators | length')"
 }
 
+# seed_pending_resolution at-expr: ticket 1's conflict left in progress
+# for /artisan-agent:resolve-conflicts, as wave.sh merge leaves it on exit 11,
+# recorded at the time the jq expression gives.
+seed_pending_resolution() {
+  jq --arg pre "$(git -C "$PROJECT" rev-parse HEAD)" \
+    '.tickets["1"].resolve = {attempt: 1, paths: ["greeting.txt"], pre: $pre, outcome: "pending", at: ('"$1"')}' \
+    "$RUN_DIR/state.json" >"$TEST_TMPDIR/state.json" && mv "$TEST_TMPDIR/state.json" "$RUN_DIR/state.json"
+}
+
 test_rl_a_relaunch_waits_for_a_pending_conflict_resolution_and_lets_resolved_finish_it() {
   setup_wave
   launch_held_orchestrator
@@ -85,9 +94,7 @@ test_rl_a_relaunch_waits_for_a_pending_conflict_resolution_and_lets_resolved_fin
   # /artisan-agent:resolve-conflicts, with no merge hold and no gate running.
   local runner="" rl="" i=0 rc=0
   runner=$(cat "$RUN_DIR/workers/orchestrator-w1.1/runner.pid")
-  jq --arg pre "$(git -C "$PROJECT" rev-parse HEAD)" \
-    '.tickets["1"].resolve = {attempt: 1, paths: ["greeting.txt"], pre: $pre, outcome: "pending", at: 0}' \
-    "$RUN_DIR/state.json" >"$TEST_TMPDIR/state.json" && mv "$TEST_TMPDIR/state.json" "$RUN_DIR/state.json"
+  seed_pending_resolution '.orchestrators[0].launched_at'
   "$SCRIPTS/wave.sh" relaunch "$RUN_DIR" >"$TEST_TMPDIR/relaunch.out" 2>&1 &
   rl=$!
   until grep -q "waiting for the orchestrator's safe point" "$TEST_TMPDIR/relaunch.out"; do
@@ -105,6 +112,18 @@ test_rl_a_relaunch_waits_for_a_pending_conflict_resolution_and_lets_resolved_fin
   wait "$rl" || fail "relaunch failed: $(cat "$TEST_TMPDIR/relaunch.out")"
   assert_eq true "$(state_get '.orchestrators[0].exit.clean')"
   assert_eq 2 "$(state_get '.orchestrators | length')"
+}
+
+test_rl_a_resolution_an_earlier_orchestrator_left_pending_does_not_hold_the_relaunch() {
+  setup_wave
+  launch_held_orchestrator
+  # Left by an orchestrator that ended mid-try: no live session will run
+  # resolved on it, and the next merge abandons it.
+  seed_pending_resolution '.orchestrators[0].launched_at - 60'
+  ARTISAN_RELAUNCH_WAIT=5 "$SCRIPTS/wave.sh" relaunch "$RUN_DIR" >"$TEST_TMPDIR/relaunch.out" 2>&1 \
+    || fail "relaunch failed: $(cat "$TEST_TMPDIR/relaunch.out")"
+  assert_eq true "$(state_get '.orchestrators[0].exit.clean')"
+  assert_eq pending "$(state_get '.tickets["1"].resolve.outcome')"
 }
 
 test_rl_a_relaunch_with_no_orchestrator_running_is_refused() {
