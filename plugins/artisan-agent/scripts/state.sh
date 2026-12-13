@@ -6,7 +6,7 @@
 #   state.sh run-dir <run-id>                 print <main checkout>/.artisan-agent/runs/<run-id>
 #   state.sh init <run-dir> <plan.json>       create the state file from an approved plan
 #                                             (refused while the plan has open_decision_flags, human_check_flags,
-#                                             merge_gate_flags or criteria_missing)
+#                                             merge_gate_flags, proof_flags or criteria_missing)
 #   state.sh show <run-dir>                   print the state file
 #   state.sh lock <run-dir> [pid]             take the writer lock for pid (default: parent)
 #   state.sh unlock <run-dir> [pid]           release it
@@ -92,6 +92,8 @@ cmd_init() {
     || state_die 1 "the plan is not approvable: $(jq -r '.human_check_flags | length' "$plan") agent criteria need a person; split each into a Human check or override it (references/human-checks.md)"
   jq -e '(.merge_gate_flags // []) == []' "$plan" >/dev/null 2>&1 \
     || state_die 1 "the plan is not approvable: $(jq -r '.merge_gate_flags | length' "$plan") agent criteria need CI, a PR or the full suite, which the merge gate already checks; drop or reword each, or override it (references/human-checks.md, \"Merge-gate flags\")"
+  jq -e '(.proof_flags // []) == []' "$plan" >/dev/null 2>&1 \
+    || state_die 1 "the plan is not approvable: $(jq -r '.proof_flags | length' "$plan") measured criteria name no proof command; name one or relax each and rebuild, or override it with --override-proof (references/human-checks.md, \"Proof-command flags\")"
   jq -e '(.criteria_missing // []) == []' "$plan" >/dev/null 2>&1 \
     || state_die 1 "the plan is not approvable: no acceptance criteria (body or triage Agent Brief comment) for $(jq -r '.criteria_missing | map("#" + .) | join(", ")' "$plan"); add a checklist under \"## Acceptance criteria\" to each, then rebuild the plan"
   why=$(headless_check_write_target "$run_dir" 2>&1) || state_die 1 "run folder refused: $why"

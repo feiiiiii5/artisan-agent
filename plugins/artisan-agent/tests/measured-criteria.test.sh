@@ -94,3 +94,63 @@ test_mc_any_command_the_criterion_names_can_be_the_one_recorded_and_the_verifier
   assert_contains "$(jq -r '.[0].evidence.why' <<<"$out")" "it took 3s"
   assert_contains "$(jq -r '.[0].evidence.why' <<<"$out")" "holds no output"
 }
+
+# plan.sh build flags the same criteria (#886): a run planned from tickets
+# skips to-plan. Each call overwrites the draft with ticket 10's criteria.
+build_plan() { # criteria-json [build options]
+  local ac="$1"
+  shift
+  jq -n --argjson ac "$ac" '{run_id: "r1", repo: "owner/repo", integration_branch: "run/r1",
+    scope: ["10"], waves: [["10"]], gates: [{kind: "end"}],
+    tickets: {"10": {title: "Ticket 10", model: "claude-sonnet-5-5", blocked_by: [], acceptance: $ac,
+      expected_output: "t.txt", expected_files: ["t.txt"],
+      expected: {input_tokens: 100000, output_tokens: 10000, minutes: 10}}}}' >"$TEST_TMPDIR/draft.json"
+  (cd "$PROJECT" && "$SCRIPTS/plan.sh" build --draft "$TEST_TMPDIR/draft.json" "$@") >"$TEST_TMPDIR/plan.json"
+}
+
+test_mc_build_flags_an_unproven_criterion_and_init_refuses_the_plan() {
+  make_project
+  build_plan '["It runs in under a second"]' || fail "build refused the draft"
+  assert_eq '[{"ticket":"10","criterion":"It runs in under a second","measures":"a time limit"}]' \
+    "$(jq -c .proof_flags "$TEST_TMPDIR/plan.json")"
+  local out=
+  out=$("$SCRIPTS/plan.sh" render "$TEST_TMPDIR/plan.json")
+  assert_contains "$out" "### Needs your attention"
+  assert_contains "$out" "| #10 (Ticket 10) | It runs in under a second | a time limit |"
+  assert_contains "$out" "--override-proof <ticket>"
+  assert_contains "$out" "Not approvable yet: 1 measured criteria name no proof command"
+  out=$(cd "$PROJECT" && "$SCRIPTS/state.sh" init "$PROJECT/.artisan-agent/runs/r1" "$TEST_TMPDIR/plan.json" 2>&1) \
+    && fail "init took a plan with an unproven criterion"
+  assert_contains "$out" "name no proof command"
+}
+
+test_mc_build_takes_a_proof_override_with_a_reason_and_records_it() {
+  make_project
+  local out=
+  out=$(build_plan '["It runs in under a second"]' --override-proof 10 "under a second" 2>&1) \
+    && fail "build took an override with no reason"
+  build_plan '["It runs in under a second"]' --override-proof "#10" "under a second" --why "no device here" \
+    || fail "build refused the override"
+  assert_eq '[]' "$(jq -c .proof_flags "$TEST_TMPDIR/plan.json")"
+  assert_eq '[{"ticket":"10","criterion":"It runs in under a second","why":"no device here"}]' \
+    "$(jq -c .proof_overrides "$TEST_TMPDIR/plan.json")"
+  out=$("$SCRIPTS/plan.sh" render "$TEST_TMPDIR/plan.json")
+  assert_contains "$out" "### Proof-command overrides"
+  assert_contains "$out" "| #10 (Ticket 10) | It runs in under a second | no device here |"
+  (cd "$PROJECT" && "$SCRIPTS/state.sh" init "$PROJECT/.artisan-agent/runs/r1" "$TEST_TMPDIR/plan.json" >/dev/null) \
+    || fail "init refused an overridden criterion"
+}
+
+test_mc_to_plan_check_and_plan_build_flag_the_same_criteria() {
+  make_project
+  local ac='["It runs in under a second", "It passes 10 times in a row", "The test stays green under load",
+    "It runs in under a second (`./bench.sh`)", "A failed upload retries three times"]'
+  local flagged='["It passes 10 times in a row","It runs in under a second","The test stays green under load"]'
+  build_plan "$ac" || fail "build refused the draft"
+  assert_eq "$flagged" "$(jq -c '[.proof_flags[].criterion] | sort' "$TEST_TMPDIR/plan.json")"
+  jq -n --argjson ac "$ac" '{tickets: {"10": {title: "T", acceptance: $ac, blocked_by: [], estimate_usd: 1}}}' >graph.json
+  "$SCRIPTS/to-plan.sh" propose --graph graph.json --budget 6 >plans.json
+  local out=
+  out=$(check_plan) && fail "check approved unproven criteria"
+  assert_eq "$flagged" "$(sed -n 's/.*criterion "\(.*\)" sets .*/\1/p' <<<"$out" | jq -R . | jq -sc sort)"
+}

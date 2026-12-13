@@ -964,9 +964,9 @@ def main(argv):
         plans = add_overrides(load(path), graph_tickets(graph), json.loads(rest[2]))
         save(path, plans)
     elif cmd == "flags":
-        # stdin {"tickets", "human_check_overrides"?, "merge_gate_overrides"?}:
-        # the open flags, {human_check_flags, merge_gate_flags, running_app_flags,
-        # undeclared_dependency_flags} (plan.sh build).
+        # stdin {"tickets", "human_check_overrides"?, "merge_gate_overrides"?,
+        # "proof_overrides"?}: the open flags, {human_check_flags, merge_gate_flags,
+        # proof_flags, running_app_flags, undeclared_dependency_flags} (plan.sh build).
         data = json.load(sys.stdin)
         tickets = {str(n).lstrip("#"): t for n, t in (data.get("tickets") or {}).items()}
         try:
@@ -977,11 +977,12 @@ def main(argv):
             raise Refusal("running_app_phrases must be a list of phrases")
         print(json.dumps({"human_check_flags": human_check_flags(tickets, data.get("human_check_overrides")),
                           "merge_gate_flags": merge_gate_flags(tickets, data.get("merge_gate_overrides")),
+                          "proof_flags": proof_flags(tickets, data.get("proof_overrides")),
                           "running_app_flags": running_app_flags(tickets, [str(x) for x in app if str(x).strip()]),
                           "undeclared_dependency_flags": undeclared_dependency_flags(tickets)}))
     elif cmd == "overrides":
         # stdin {"tickets"}, argv overrides.json: checked overrides,
-        # {human_check_overrides, merge_gate_overrides} (plan.sh build).
+        # {human_check_overrides, merge_gate_overrides, proof_overrides} (plan.sh build).
         data = json.load(sys.stdin)
         tickets = {str(n).lstrip("#"): t for n, t in (data.get("tickets") or {}).items()}
         ov = add_overrides({}, tickets, json.loads(rest[0]))
