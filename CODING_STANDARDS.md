@@ -14,6 +14,7 @@ Things that must always come back to the Artisan. Only the Artisan changes this 
 - A change to a script's behaviour updates every reference doc that describes that behaviour in the same commit; grep `references/` and the skills for the old wording first.
 - A change to how checks or the suite run is tested with one recorded check, with several (the joined suite), and with a CI-only one (`needs: ci`).
 - A test never depends on how fast the machine is: it controls the clock it asserts on, and a time limit it does not mean to hit is generous.
+- A change to what a run record holds or counts for (a CI run, a gate record, a result file) finds every reader of that record with grep, and covers each path with a test.
 
 ## Checks
 
@@ -40,3 +41,4 @@ Each rule here is enforced by the named test under `plugins/artisan-agent/tests/
 - Before hand-in, run `bash plugins/artisan-agent/tests/run.sh --guard` as well as the tests covering your change.
 - Apple's bash 3.2 reads ranges such as `[a-z]` by the locale. Set `LC_ALL=C` where a bash pattern must tell upper case from lower.
 - A ticket that changes how runs check work (`verify.sh`, `worker-suite.sh`, `selection.sh`, `checks.sh`, `tests/run.sh`, the merge gates) is built outside a run, one PR at a time with CI as its gate; runs carry everything else. A bug in those scripts blocks the run meant to fix it (run p867-1212).
+- Exception to the rule that changes to how runs check work are built outside a run: the Artisan may put such tickets in a run, which keeps using the installed plugin's scripts. A change that must be live for the run itself to finish is still built outside.
