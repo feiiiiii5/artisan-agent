@@ -10,6 +10,8 @@ cleanup() {
 # are "export", 3 is "billing". Plans: 1 is plan #100; 2 and 3 are plan #101.
 setup_end() { # gates-json
   make_project
+  # A test's own files on main before the run branches from it.
+  if declare -F project_files >/dev/null; then project_files; fi
   export FAKE_GH_DIR="$TEST_TMPDIR/tracker"
   mkdir -p "$FAKE_GH_DIR"
   local n= wt=

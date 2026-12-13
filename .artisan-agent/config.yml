@@ -147,3 +147,6 @@ test_results: plugins/artisan-agent/tests/results/*.xml
 # release and updates the installed plugin.
 end_gate:
   release_command: bash scripts/release.sh
+  # The end gate writes the bump and entry the script releases (#913).
+  release_version_file: plugins/artisan-agent/.claude-plugin/plugin.json
+  release_changelog: plugins/artisan-agent/CHANGELOG.md
