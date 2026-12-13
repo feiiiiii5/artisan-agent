@@ -485,6 +485,23 @@ test_the_screenshot_flag_names_the_triage_comment_the_criteria_come_from() {
   assert_eq "shows the total|keeps the plan|$line" "$("$TP" graph --repo local/sample 1 | jq -r '.tickets["1"].acceptance | join("|")')"
 }
 
+# A body list under a label, not a heading: a new "## Acceptance criteria"
+# section would replace it, so the advice names the list already there (#897).
+test_the_screenshot_flag_keeps_a_labelled_body_list() {
+  use_fake_gh
+  local line="A built screenshot of each changed step is captured"
+  jq '.body = "Steps: Checkout: Pay\n\n**Acceptance criteria:**\n- [ ] shows the total\n- [ ] keeps the plan"' "$FAKE_GH_DIR/issue-1.json" >"$FAKE_GH_DIR/t" && mv "$FAKE_GH_DIR/t" "$FAKE_GH_DIR/issue-1.json"
+  GRAPH=$TEST_TMPDIR/graph.json PLANS=$TEST_TMPDIR/plans.json
+  "$TP" graph --repo local/sample 1 | jq '.tickets["1"].estimate_usd = 1' >"$GRAPH"
+  "$TP" propose --graph "$GRAPH" --budget 6 >"$PLANS"
+  local out=""
+  out=$("$TP" check "$PLANS" --graph "$GRAPH" 2>&1 || true)
+  assert_contains "$out" "to the list its criteria are already in"
+  assert_contains "$out" 'start no new `## Acceptance criteria` section'
+  jq --arg l "$line" '.body += "\n- [ ] " + $l' "$FAKE_GH_DIR/issue-1.json" >"$FAKE_GH_DIR/t" && mv "$FAKE_GH_DIR/t" "$FAKE_GH_DIR/issue-1.json"
+  assert_eq "shows the total|keeps the plan|$line" "$("$TP" graph --repo local/sample 1 | jq -r '.tickets["1"].acceptance | join("|")')"
+}
+
 test_a_citation_names_a_step_whole_never_part_of_one() {
   steps_graph
   jq '.experience_steps = ["Pay"] | .tickets["1"].steps = ["Checkout: Payment"]' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
@@ -535,6 +552,7 @@ test_to_plan_skill_adds_the_screenshot_line_where_the_criteria_are() {
   local para=; para=$(grep -F '**Journey-step tickets with no built-screenshot criterion.**' "$SKILL")
   assert_contains "$para" "triage comment"
   assert_contains "$para" "not the body"
+  assert_contains "$para" "already in"
 }
 
 test_to_plan_skill_uses_glossary_words() {
