@@ -511,6 +511,30 @@ test_ws_a_red_ledgered_check_runs_again_and_a_green_one_does_not() {
   [ ! -e "$TEST_TMPDIR/ran" ] || fail "the green ledgered check ran a second time"
 }
 
+test_ws_a_failed_ledger_lookup_says_so_and_runs_the_check() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  mkdir -p "$ARTISAN_RUN_DIR/ledger"
+  # an entry that is no JSON makes checks.sh ledger fail
+  echo 'not json' >"$ARTISAN_RUN_DIR/ledger/zzz.json"
+  ws_run
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "worker-suite.sh: ledger lookup failed for ./suite.sh"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the check did not run: $OUT $(cat "$TEST_TMPDIR/ws.err")"
+}
+
+test_ws_each_failed_lookup_of_several_checks_is_said_a_ci_only_one_included() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `echo e2e ok`: proven to fail on 2026-11-22, breaking: y (needs: ci)\n' >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "two checks, one for CI"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  mkdir -p "$ARTISAN_RUN_DIR/ledger"
+  echo 'not json' >"$ARTISAN_RUN_DIR/ledger/zzz.json"
+  ws_run
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "ledger lookup failed for ./suite.sh"
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "ledger lookup failed for echo e2e ok"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the suite did not run: $OUT $(cat "$TEST_TMPDIR/ws.err")"
+}
+
 test_ws_a_flaky_red_suite_runs_again_on_the_same_tree() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
   printf '# Standards\n\n## Checks\n\n- `test ! -e %s/flaky && ./suite.sh`: proven to fail on 2026-11-22, breaking: x\n' "$TEST_TMPDIR" >"$W/CODING_STANDARDS.md"
