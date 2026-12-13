@@ -391,7 +391,7 @@ next_seq() {
 LEDGER_ORDER='[(.seq // 0), .written_at]'
 
 # ledger_write json command rc result seconds logfile [environment]: writes
-# the entry and prints its path. 1 when it can't be written: each step is
+# the entry and prints its path. 1 when it can't be written: each write is
 # tested, since errexit doesn't reach inside the caller's $(...) (#974).
 ledger_write() {
   local env="${7:-}" key="" hermetic=""
