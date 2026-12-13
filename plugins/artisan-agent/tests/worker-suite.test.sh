@@ -1030,18 +1030,27 @@ test_ws_ci_an_empty_floor_with_a_ci_only_check_runs_in_full() {
   assert_eq "none true" "$(dispatched_tests) $(jq -r .full <<<"$OUT")"
 }
 
-# #952: the floor stands for the joined suite and for a CI-only check (ADR 0008).
-test_ws_ci_several_checks_and_a_ci_only_one_get_the_floor() {
-  local checks=""
-  for checks in '- `./suite.sh`\n- `true`\n' '- `./suite.sh`\n- `true` (needs: ci)\n'; do
-    rm -rf "$TEST_TMPDIR"/*
-    ci_selection_project
-    printf "## Checks\n\n$checks" >"$P/CODING_STANDARDS.md"
-    git -C "$P" add -A && git -C "$P" commit -q -m checks
-    git -C "$W" merge -q --no-edit main
-    ws_default --repo local/sample --base main
-    assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
-    assert_contains "$(dispatched_tests)" a.test.sh "$checks"
-    assert_eq false "$(jq -r .ci_run.full <<<"$OUT")" "$checks"
-  done
+# #952: the floor stands for the joined suite (ADR 0008).
+test_ws_ci_several_checks_get_the_floor() {
+  ci_selection_project
+  printf '## Checks\n\n- `./suite.sh`\n- `true`\n' >"$P/CODING_STANDARDS.md"
+  git -C "$P" add -A && git -C "$P" commit -q -m checks
+  git -C "$W" merge -q --no-edit main
+  ws_default --repo local/sample --base main
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq a.test.sh "$(dispatched_tests)"
+  assert_eq false "$(jq -r .ci_run.full <<<"$OUT")"
+}
+
+# #959: a CI-only check's only evidence is the worker's CI run, so with one
+# recorded the hand-in run is the full suite, never a selection.
+test_ws_ci_a_ci_only_check_gets_the_full_suite_not_the_floor() {
+  ci_selection_project
+  printf '## Checks\n\n- `./suite.sh`\n- `true` (needs: ci)\n' >"$P/CODING_STANDARDS.md"
+  git -C "$P" add -A && git -C "$P" commit -q -m "a ci-only check"
+  git -C "$W" merge -q --no-edit main
+  ws_default --repo local/sample --base main
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "none true null" "$(dispatched_tests) $(jq -r '"\(.ci_run.full) \(.ci_run.selection)"' <<<"$OUT")"
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "CI-only"
 }
