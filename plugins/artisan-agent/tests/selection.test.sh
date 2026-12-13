@@ -202,8 +202,8 @@ test_risk_runs_the_extra_tests_the_judgment_lists_and_not_the_floor_again() {
   # One turn with no tool, MCP server or skill, so the input is the prompt's (#889).
   assert_contains "$args" "[--tools]
 []
-[--strict-mcp-config]
 [--disable-slash-commands]"
+  assert_contains "$args" "[--strict-mcp-config]"
   assert_eq 1 "$(cat "$TEST_TMPDIR/claude.nocache")" "prompt caching off: a one-turn call never reads the cache"
   prompt=$(cat "$TEST_TMPDIR/claude.prompt")
   assert_contains "$prompt" "+echo export v2" "the diff"

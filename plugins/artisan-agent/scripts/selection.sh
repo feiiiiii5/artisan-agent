@@ -256,7 +256,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # The judgment needs no tool: its prompt holds the diff, the ticket and the
 # index, so --tools "" below removes them all, and Read
 # here only fills headless_args' allowlist.
-headless_args Read
+headless_trimmed_args Read
 RISK_MODEL=claude-sonnet-5-5
 RISK_BUDGET_USD=0.25
 # Each part of the judgment's prompt is cut at this many bytes, so the whole is
@@ -303,7 +303,7 @@ judge() {
     printf '\n## The changed files\n\n'; capped "$RISK_FILES_BYTES" "$parts/files"
     printf '\n## The diff\n\n'; capped "$RISK_DIFF_BYTES" "$parts/diff"
   } | DISABLE_PROMPT_CACHING=1 claude -p --model "$RISK_MODEL" --max-budget-usd "$RISK_BUDGET_USD" --output-format json \
-        "${HEADLESS_ARGS[@]}" --tools "" --strict-mcp-config --disable-slash-commands 2>/dev/null) || rc=$?
+        "${HEADLESS_ARGS[@]}" --tools "" --disable-slash-commands 2>/dev/null) || rc=$?
   rm -rf "$parts"
   printf '%s' "$out" | python3 -I -c '
 import json, sys

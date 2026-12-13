@@ -833,7 +833,7 @@ run_advisory() {
     range=$(advisory_range)
     prompt="/$skill Advisory review of run $RUN_ID's integration diff: \`git diff $range\`, in this checkout. The run folder, $RUN_DIR, is there to read. Change no file and commit nothing. Reply with only the review: a numbered Markdown list, one item per finding, or \"No findings.\""
     sess="$dir/$n.session.json"; err="$dir/$n.err"
-    headless_args "$ADVISORY_TOOLS"
+    headless_trimmed_args "$ADVISORY_TOOLS"
     ( cd "$wt" && ARTISAN_ROLE=advisory ARTISAN_RUN_DIR="$RUN_DIR" limited "$secs" "${ARTISAN_CLAUDE_BIN:-claude}" -p "$prompt" \
         "${HEADLESS_ARGS[@]}" --add-dir "$RUN_DIR" \
         --model "${ARTISAN_ADVISORY_MODEL:-claude-sonnet-5-5}" --max-budget-usd "$budget" \
