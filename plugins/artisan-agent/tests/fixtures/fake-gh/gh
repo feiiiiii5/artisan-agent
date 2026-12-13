@@ -99,7 +99,9 @@
 #                         with a file gh-old in $FAKE_GH_DIR it is gh 2.46: --json attempt fails
 #                         (Unknown JSON field) and so does --log-failed (#437)
 #   gh api repos/<repo>/actions/runs/<id>                  the run, with run_attempt
-#   gh api repos/<repo>/actions/runs/<id>/jobs             the failed jobs, one per job name in the log file
+#   gh api repos/<repo>/actions/runs/<id>/jobs             the failed jobs, one per job name in the log file;
+#                                                          with a file ci-job-times ({"job name": [queued, run]},
+#                                                          seconds), every job of the run with its timestamps
 #   gh api repos/<repo>/actions/jobs/<n>/logs              the nth job's raw log lines (no job or step prefix);
 #                         as current gh, it fails on a log holding terminal escape codes without
 #                         --allow-escape-sequences; gh-old has no such flag and prints them (#572)
@@ -380,8 +382,13 @@ case "${1:-} ${2:-}" in
         # The failed jobs, from the log file the test wrote: one job per distinct name, numbered from 1.
         # A run with its own log file numbers its jobs <run id>000 + n, so the logs call below finds that file.
         lf="$FAKE_GH_DIR/ci-log-failed-$n"; base=0; [ -f "$lf" ] && base=$((n * 1000)); [ -f "$lf" ] || lf="$FAKE_GH_DIR/ci-log-failed"
+        if [ -f "$FAKE_GH_DIR/ci-job-times" ]; then
+          jq -c --slurpfile t "$FAKE_GH_DIR/ci-job-times" 'def at: (1767225600 + .) | todate;
+            {jobs: [.jobs[] | $t[0][.name] as $s | {id: .databaseId, name, conclusion}
+              + (if $s == null then {} else {created_at: (0 | at), started_at: ($s[0] | at), completed_at: ($s[0] + $s[1] | at)} end)]}' \
+            "$FAKE_GH_DIR/run-$n.json"
         # A green run has no failed jobs.
-        if [ "$(jq -r .conclusion "$FAKE_GH_DIR/run-$n.json")" = success ]; then echo '{"jobs": []}'
+        elif [ "$(jq -r .conclusion "$FAKE_GH_DIR/run-$n.json")" = success ]; then echo '{"jobs": []}'
         elif [ -f "$lf" ]; then cut -f1 "$lf" | awk '!s[$0]++' | jq -Rc --slurp --argjson b "$base" 'split("\n")[:-1] | {jobs: (to_entries | map({id: ($b + .key + 1), name: .value, conclusion: "failure"}))}'
         else echo '{"jobs": []}'; fi ;;
       repos/*/actions/jobs/*/logs)

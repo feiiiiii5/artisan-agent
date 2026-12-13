@@ -634,6 +634,57 @@ test_the_retro_round_shows_the_merge_gate_costs_as_a_table() {
   assert_contains "$out" "| Waiting on the Artisan | 107 min over 2 decisions (longest 76 min) |"
 }
 
+# A run's CI records: two gates and a worker's run, one job each run; the
+# worker's run is recorded twice (a --wait-run call records it again).
+ci_records() {
+  mkdir -p "$RUN_DIR/results"
+  job() { printf '{"name":"%s","conclusion":"success","queued_seconds":%s,"run_seconds":%s}' "$@"; }
+  printf '{"record":{"run_id":1,"jobs":[%s,%s]}}' "$(job tests 10 250)" "$(job lint 2 30)" >"$RUN_DIR/results/merge-10.1.g1.json"
+  printf '{"record":{"run_id":2,"jobs":[%s]}}' "$(job tests 240 260)" >"$RUN_DIR/results/merge-11.1.g1.json"
+  printf '{"ci_runs":[{"run_id":3,"jobs":[{"name":"tests","conclusion":null}]},{"run_id":3,"jobs":[%s]}]}' "$(job tests 20 500)" >"$RUN_DIR/results/10.1.result.json"
+  printf '{"tests":{}}' >"$RUN_DIR/results/11.1.result.json"
+}
+
+test_facts_give_the_median_queue_and_run_seconds_of_each_ci_job() {
+  sample_run; ci_records; seed_lessons
+  local f=; f=$("$RETRO" facts "$RUN_DIR")
+  assert_eq '["lint",1,2,30] ["tests",3,20,260]' \
+    "$(jq -c '.ci_jobs[] | [.name, .runs, .median_queued_seconds, .median_run_seconds]' <<<"$f" | tr '\n' ' ' | sed 's/ $//')"
+  "$RETRO" check "$RUN_DIR" >/dev/null
+  local out=; out=$("$RETRO" render "$RUN_DIR")
+  assert_contains "$out" "| CI job | Runs | Median queued | Median run |"
+  assert_contains "$out" "| tests | 3 | 20 s | 260 s |"
+}
+
+test_facts_count_the_end_gates_ci_run_in_the_job_medians() {
+  sample_run; ci_records; seed_lessons
+  mkdir -p "$RUN_DIR/merges"
+  printf '{"run_id":4,"jobs":[{"name":"tests","conclusion":"success","queued_seconds":400,"run_seconds":600}]}\n' >"$RUN_DIR/merges/end-suite-abc1234.log"
+  # A reused run is the gate's run again, and a local end suite logs plain text.
+  printf '{"run_id":2,"reused":2,"jobs":[{"name":"tests","conclusion":"success","queued_seconds":240,"run_seconds":260}]}\n' >"$RUN_DIR/merges/end-suite-def5678.log"
+  printf '12 passed, 0 failed\n' >"$RUN_DIR/merges/end-suite-0000000.log"
+  assert_eq '[4,130,380]' \
+    "$("$RETRO" facts "$RUN_DIR" | jq -c '.ci_jobs[] | select(.name == "tests") | [.runs, .median_queued_seconds, .median_run_seconds]')"
+}
+
+test_facts_count_a_workers_suite_run_left_out_of_ci_runs() {
+  sample_run; ci_records; seed_lessons
+  printf '{"tests":{"full_suite":{"ci_run":{"run_id":5,"jobs":[{"name":"tests","conclusion":"success","queued_seconds":400,"run_seconds":600}]}}}}' >"$RUN_DIR/results/11.1.result.json"
+  assert_eq '[4,130,380]' \
+    "$("$RETRO" facts "$RUN_DIR" | jq -c '.ci_jobs[] | select(.name == "tests") | [.runs, .median_queued_seconds, .median_run_seconds]')"
+}
+
+test_a_run_whose_ci_records_have_no_job_times_still_renders() {
+  sample_run; seed_lessons
+  mkdir -p "$RUN_DIR/results"
+  printf '{"record":{"run_id":1,"jobs":[{"name":"tests","conclusion":"success"}]}}' >"$RUN_DIR/results/merge-10.1.g1.json"
+  assert_eq '[]' "$("$RETRO" facts "$RUN_DIR" | jq -c .ci_jobs)"
+  "$RETRO" check "$RUN_DIR" >/dev/null
+  local out=; out=$("$RETRO" render "$RUN_DIR")
+  assert_contains "$out" "### Signals"
+  assert_not_contains "$out" "| CI job |"
+}
+
 test_an_old_run_shows_a_dash_for_each_merge_gate_figure() {
   sample_run; seed_lessons
   "$RETRO" check "$RUN_DIR" >/dev/null

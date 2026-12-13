@@ -27,6 +27,8 @@
 #       record as JSON:
 #         {workflow, branch, sha, tree, run_id, url, conclusion, jobs,
 #          inputs, full, checks, started_at, finished_at, minutes}
+#       Each job is {name, conclusion}, with queued_seconds and run_seconds
+#       (#954) where the provider gives them.
 #       Test selection (ADR 0008, #952): with test_selection on, a
 #       selected_tests_command recorded and a workflow that declares a tests
 #       input at the tip, the floor of REF...tip (lib/floor-lib.sh; REF is
@@ -77,6 +79,7 @@ die() { printf 'worker-ci.sh: %s\n' "$*" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 # shellcheck source=lib/floor-lib.sh
 . "$SCRIPT_DIR/lib/floor-lib.sh"
+. "$SCRIPT_DIR/lib/ci-job-times.sh"
 
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -145,12 +148,12 @@ cmd_run() {
 
   # record run-json why: the run's record.
   record() {
-    jq -nc --argjson r "$1" --arg why "$2" --arg wf "$wf" --arg b "$branch" --arg sha "$sha" --arg tree "$tree" \
+    jq -nc --argjson r "$(with_job_times "$1")" --arg why "$2" --arg wf "$wf" --arg b "$branch" --arg sha "$sha" --arg tree "$tree" \
       --argjson in "$inputs" --argjson ci "$ci" --argjson sel "$selection" --arg s "$started" --arg f "$(now_iso)" '
       def secs: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
       {workflow: $wf, branch: $b, sha: $sha, tree: $tree,
        run_id: ($r.id // null), url: ($r.url // null), conclusion: ($r.conclusion // null),
-       jobs: [($r.jobs // [])[] | {name, conclusion}],
+       jobs: [($r.jobs // [])[] | {name, conclusion} + (if has("queued_seconds") then {queued_seconds, run_seconds} else {} end)],
        inputs: $in, full: ($in == {}), checks: $ci, started_at: $s, finished_at: $f,
        minutes: (if $r.created_at and $r.updated_at
                  then ((($r.updated_at | secs) - ($r.created_at | secs)) / 60 * 10 | ceil) / 10 else null end)}
