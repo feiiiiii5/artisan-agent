@@ -35,9 +35,10 @@
 #       --base, else the run state's integration.branch) is dispatched as
 #       tests=, the files separated by spaces; inputs holds it and the record
 #       adds selection: {base, files}. An empty floor dispatches nothing and
-#       exits 0 with skipped: "no tests selected", except when a check is
-#       CI-only, which needs a run: that one runs in full. So does a floor
-#       file with a space in its path. A worker_inputs that sets tests is sent
+#       exits 0 with skipped: "no tests selected". A recorded CI-only
+#       check has only this run as its evidence, so with one the run is the
+#       full suite, never the floor (#959). So does a floor file with a space
+#       in its path. A worker_inputs that sets tests is sent
 #       as configured, with no floor.
 #       full is true when inputs is empty, a record only: the merge gate
 #       reads the run itself before reusing it (merge-gate.sh ci
@@ -133,12 +134,16 @@ cmd_run() {
   tree=$(git -C "$dir" rev-parse "$sha^{tree}")
 
   floor_selection "$dir" "$base" "$sha"
-  if [ -n "$SEL_STATE" ] && [ "$(jq 'has("tests")' <<<"$inputs")" = false ]; then
+  # A CI-only check's only evidence is this run (#959): with one recorded, the
+  # run is the full suite, never a selection.
+  if [ -n "$SEL_STATE" ] && [ "$ci" != '[]' ]; then
+    echo "worker-ci.sh: $(jq -r 'join(", ")' <<<"$ci") is CI-only, so the run is the full suite, not the floor" >&2
+  elif [ -n "$SEL_STATE" ] && [ "$(jq 'has("tests")' <<<"$inputs")" = false ]; then
     defaults=$(ci param-defaults "$dir" "$sha") || defaults=
     if ! jq -e '.defaults | has("tests")' <<<"$defaults" >/dev/null 2>&1; then
       echo "worker-ci.sh: $wf declares no tests input at ${sha:0:12}, so it runs the full suite" >&2
     elif [ "$SEL_STATE" = empty ]; then
-      [ "$ci" != '[]' ] || skipped="no tests selected"
+      skipped="no tests selected"
     elif jq -e 'all(test("\\s") | not)' <<<"$SEL_FILES" >/dev/null; then
       selection=$(jq -nc --arg b "$SEL_BASE" --argjson f "$SEL_FILES" '{base: $b, files: $f}')
       inputs=$(jq -c --argjson f "$SEL_FILES" '. + {tests: ($f | join(" "))}' <<<"$inputs")
