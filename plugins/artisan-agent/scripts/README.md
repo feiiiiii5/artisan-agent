@@ -349,7 +349,7 @@ The rest of the `merge-gate.sh ci` row, one clause per line:
 
 The rest of the `wave.sh close <run-dir> <ticket>` row, one clause per line:
 
-- before ticking, it writes the Artisan's changes at an unmeetable-criterion gate onto the criteria again, so a ticket answered before the gate wrote them (#220) closes the same way: a rewritten one takes its new wording and ticks when met; a dropped or moved one loses its box and is struck through with the gate's number (`lib/criteria.py mark`, the number from the change's `criterion-changed` event); one already written is left as it is
+- before ticking, it writes the Artisan's changes at an exception gate (unmeetable-criterion or attempts) onto the criteria again, so a ticket answered before the gate wrote them (#220) closes the same way: a rewritten one takes its new wording and ticks when met; a dropped or moved one loses its box and is struck through with the gate's number (`lib/criteria.py mark`, the number from the change's `criterion-changed` event); one already written is left as it is
 
 The rest of the `wave.sh merge <run-dir> <ticket>...` row, one clause per line:
 
