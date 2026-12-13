@@ -8,9 +8,8 @@
 # that version's CHANGELOG.md entry as its notes, then updates the installed
 # plugin at user scope and at project scope in the main checkout. It refuses,
 # publishing nothing, when HEAD is not origin's default branch, the tag exists,
-# the changelog has no entry, or either file has
-# uncommitted edits. The version bump and the entry are merged
-# before it runs.
+# the changelog has no entry, or either file has uncommitted edits. The version
+# bump and the entry are merged before it runs.
 set -euo pipefail
 
 PLUGIN=artisan-agent@artisan-agent
