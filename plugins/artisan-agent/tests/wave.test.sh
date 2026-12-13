@@ -1214,6 +1214,49 @@ test_a_path_in_the_way_that_is_not_the_tickets_worktree_is_untouched() {
   assert_eq queued "$(state_get '.tickets["1"].status')"
 }
 
+# #977: an earlier run's agent/<t>, from another base, is moved aside by
+# attempt 1. earlier_runs_branch makes it and leaves its tip in OLD_TIP.
+OLD_TIP=
+earlier_runs_branch() {
+  local wt="$TEST_TMPDIR/earlier"
+  git -C "$PROJECT" worktree add -q -b agent/1 "$wt" main >/dev/null 2>&1
+  echo old >"$wt/old.txt"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "an earlier run's work"
+  OLD_TIP=$(git -C "$wt" rev-parse HEAD)
+  git -C "$PROJECT" worktree remove "$wt"
+}
+
+test_attempt_1_moves_an_earlier_runs_branch_aside_and_starts_from_the_integration_tip() {
+  setup_wave
+  earlier_runs_branch
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  local tip=""
+  tip=$(git -C "$PROJECT" rev-parse run/r1)
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null 2>"$TEST_TMPDIR/err"
+  wait_for "$RUN_DIR/results/1.1.exit.json" 60
+  assert_eq "$tip" "$(git -C "$PROJECT" rev-parse agent/1~1)" "the worker's commit sits on the integration tip"
+  assert_eq "$OLD_TIP" "$(git -C "$PROJECT" rev-parse stale/agent-1-r1)"
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "moved agent/1 to stale/agent-1-r1"
+  assert_eq "agent/1 stale/agent-1-r1 $OLD_TIP" \
+    "$(state_get '.events[] | select(.event == "branch-moved" and .ticket == "1") | "\(.from) \(.to) \(.commit)"')"
+}
+
+test_attempt_2_reuses_attempt_1s_branch() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for_runner_gone 1.1
+  local first=""
+  first=$(git -C "$PROJECT" rev-parse agent/1)
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"] |= (.status = "queued" | .pid = null)' >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.2.exit.json" 60
+  git -C "$PROJECT" merge-base --is-ancestor "$first" agent/1 || fail "attempt 2 lost attempt 1's commit"
+  assert_status 1 git -C "$PROJECT" rev-parse -q --verify refs/heads/stale/agent-1-r1
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "branch-moved")] | length')"
+}
+
 # #184: the orchestrator's runner judges its exit in its exit hook, so the
 # decision and its event never wait on the chat's `wave.sh wait` or status.
 assert_one_exit_decision_and_event() { # cause
