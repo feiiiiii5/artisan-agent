@@ -231,6 +231,19 @@ test_risk_leaves_the_full_suite_to_the_recorded_checks_when_told_they_run_it() {
   assert_contains "$(jq -r .why "$TEST_TMPDIR/risk.json")" "the recorded checks run the full suite"
 }
 
+test_risk_leaves_the_full_suite_to_a_ci_merge_gate_when_told() {
+  seed_repo
+  selection_on
+  stub_claude '{"risk": "high", "reason": "changes the CSV format every reader parses", "tests": ["tests/billing.test.sh"]}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk --suite-on-ci || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  [ ! -e "$TEST_TMPDIR/suite.txt" ] || fail "the full suite ran in the verifier on a CI gate"
+  [ ! -e "$TEST_TMPDIR/ran.txt" ] || fail "the selection ran for a high-risk change"
+  assert_eq 'high|none' "$(jq -r '[.risk, .ran] | join("|")' "$TEST_TMPDIR/risk.json")"
+  assert_contains "$(jq -r .why "$TEST_TMPDIR/risk.json")" "the merge gate runs the full suite on CI"
+}
+
 test_an_area_floor_above_the_judgment_raises_it_and_one_below_leaves_it() {
   seed_repo
   selection_on 'areas:' '  exports:' '    paths: [src/export.sh]' '    risk: low' '  billing:' '    paths: [src]' '    risk: high'
