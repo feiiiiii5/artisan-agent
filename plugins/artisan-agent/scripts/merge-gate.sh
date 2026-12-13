@@ -55,7 +55,7 @@
 #   merge-gate.sh ci --repo O/N --workflow FILE --branch B --sha SHA --dir D
 #                    [--timeout-minutes M | --deadline EPOCH] [--resume] [--remote R]
 #                    [--skip-path PATTERN]... [--base SHA] [--reuse-run ID --reuse-sha W]
-#                    [--runner-waits "M..."] [--start-minutes S]
+#                    [--runner-waits "M..."] [--start-minutes S] [--reuse-tree]
 #                    [--poll-seconds P] [--rate-threshold N] [--tests "T..."]
 #       push SHA (a commit in the git checkout D) to branch B on remote R
 #       (default origin), dispatch FILE there (gh workflow run), wait for the
@@ -103,6 +103,11 @@
 #       pushed or dispatched and the record is green with reused: ID,
 #       relied_on {run_id, url, sha: W} and a why naming that run. Otherwise
 #       the gate runs, logging "not reusing run ID: <why>" on stderr.
+#       --reuse-tree (#953, ADR 0006; end-gate.sh passes it) looks for such a
+#       run itself: the newest of FILE's 50 recent runs that concluded success
+#       on a commit of $CI_DIR with SHA's tree and passes the --reuse-run
+#       tests (never a selection) is the record, as above; with none, the
+#       gate runs.
 #       A run short of runners (#258) is no verdict yet: when its only jobs
 #       that did not pass were cancelled with GitHub's "not acquired by
 #       Runner" annotation (read through gh api
@@ -504,6 +509,19 @@ try_reuse() {
     | jq -c --argjson r "$run" --arg sha "$CI_SHA" '.sha = $sha | . + {reused: $r.id, relied_on: {run_id: $r.id, url: $r.url, sha: $r.sha}}'
 }
 
+# try_reuse_tree: try_reuse on each recent green run of the candidate's tree,
+# newest first (#953); 1 when none counts.
+try_reuse_tree() {
+  local runs="" tree="" id="" sha=""
+  tree=$(git -C "$CI_DIR" rev-parse -q --verify "$CI_SHA^{tree}") || return 1
+  runs=$(ci list-runs --limit 50 2>/dev/null) || return 1
+  while read -r id sha; do
+    [ "$(git -C "$CI_DIR" rev-parse -q --verify "$sha^{tree}" 2>/dev/null)" = "$tree" ] || continue
+    try_reuse "$id" "$sha" && return 0
+  done < <(jq -r '.[] | select(.conclusion == "success") | "\(.id) \(.sha)"' <<<"$runs" 2>/dev/null)
+  return 1
+}
+
 # try_skip PATTERN...: when only allowlisted paths changed since the last
 # green full run, print the green record and return 0; 1 means run CI.
 try_skip() {
@@ -711,7 +729,7 @@ rate_limited_out() {
 CI_BASE=
 cmd_ci() {
   local drc=0 timeout=30 run="" id="" view="" deadline=0 poll=0 poll_start=0 conclusion="" resume=0 allowed=""
-  local reuse_run="" reuse_sha=""
+  local reuse_run="" reuse_sha="" reuse_tree=0
   local window=0 red="" infra="" attempt="" w="" start_minutes="" start_by=0 seen_run=""
   local -a skip=()
   while [ $# -gt 0 ]; do
@@ -729,6 +747,7 @@ cmd_ci() {
       --resume) resume=1; shift ;;
       --reuse-run) [ $# -ge 2 ] || usage; reuse_run=$2; shift 2 ;;
       --reuse-sha) [ $# -ge 2 ] || usage; reuse_sha=$2; shift 2 ;;
+      --reuse-tree) reuse_tree=1; shift ;;
       --runner-waits) [ $# -ge 2 ] || usage; CI_RUNNER_WAITS=$2; shift 2 ;;
       --start-minutes) [ $# -ge 2 ] || usage; start_minutes=$2; shift 2 ;;
       --poll-seconds) [ $# -ge 2 ] || usage; CI_POLL=$2; shift 2 ;;
@@ -756,6 +775,7 @@ cmd_ci() {
 
   if [ "$resume" -eq 0 ]; then
     if try_reuse "$reuse_run" "$reuse_sha"; then return 0; fi
+    if [ "$reuse_tree" -eq 1 ] && try_reuse_tree; then return 0; fi
     if try_skip ${skip[@]+"${skip[@]}"}; then return 0; fi
     if ! ci push-branch "$CI_DIR" "$CI_REMOTE" "$CI_SHA" "$CI_BRANCH" >/dev/null 2>&1; then
       no_runner "could not push $CI_BRANCH to $CI_REMOTE for $CI_SHA"
