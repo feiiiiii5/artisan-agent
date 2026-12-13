@@ -375,7 +375,9 @@ test_u_retry_anyway_needs_no_notes_and_gives_a_fresh_worker_one_more_attempt() {
   assert_contains "$(cat "$RUN_DIR/prompts/1.2.md")" "The Artisan judges these criteria meetable, though the last worker said no worker could meet them: It says hi"
 }
 
-test_u_the_criterion_choices_are_refused_on_another_exception_gate() {
+# Split is for unmeetable criteria only; rewrite and drop-criterion also work
+# on an attempts gate with unmet criteria (#906, below).
+test_u_split_is_refused_on_another_exception_gate() {
   setup_wave
   export VERIFIER_UNMET="It says hi"
   "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.attempts_per_ticket = 1'
@@ -387,7 +389,6 @@ test_u_the_criterion_choices_are_refused_on_another_exception_gate() {
   local num=
   num=$(state_get '.exception_gates[0].issue')
   assert_eq gave-up "$(state_get '.exception_gates[0].reason')"
-  assert_status 6 "$A" drop-criterion "$RUN_DIR" "$num" --why "x"
   assert_status 6 "$A" split "$RUN_DIR" "$num" --human
   assert_status 2 "$A" retry "$RUN_DIR" "$num"   # notes still required here
 }
@@ -476,4 +477,67 @@ test_u_a_judged_pass_before_a_rewrite_cannot_merge_the_ticket_and_the_fresh_veri
   reverify
   assert_eq "pass 2/2" "$JUDGE_OUT"
   merge_and_close
+}
+
+# ----- #906: an attempts gate whose last verdict has unmet criteria
+
+# Ticket 1's only attempt is judged with "It says hi" unmet, and the run
+# gives up: GATE_ISSUE is the attempts gate's number.
+open_attempts_gate() {
+  setup_wave
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.attempts_per_ticket = 1'
+  export VERIFIER_UNMET="It says hi"
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  "$A" sync "$RUN_DIR" >/dev/null
+  GATE_ISSUE=$(state_get '.exception_gates[0].issue')
+  assert_eq gave-up "$(state_get '.exception_gates[0].reason')"
+  unset VERIFIER_UNMET
+}
+
+test_u_rewrite_on_an_attempts_gate_rejudges_the_same_commit_with_no_attempt_used() {
+  open_attempts_gate
+  local commit=""
+  commit=$(state_get '.tickets["1"].evidence.commit')
+  "$A" rewrite "$RUN_DIR" "$GATE_ISSUE" --as "It says hi in hello.txt" >/dev/null
+  assert_eq returned "$(state_get '.tickets["1"].status')"
+  assert_eq 1 "$(state_get '.tickets["1"].attempts')"
+  assert_eq null "$(state_get '.tickets["1"].pid')" "no worker started"
+  assert_eq closed "$(jq -r .state "$FAKE_GH_DIR/issue-$GATE_ISSUE.json")"
+  reverify
+  assert_eq "pass 2/2" "$JUDGE_OUT"
+  assert_eq "$commit" "$(state_get '.tickets["1"].evidence.commit')"
+  assert_eq 1 "$(state_get '.tickets["1"].attempts')"
+}
+
+test_u_drop_criterion_on_an_attempts_gate_drops_the_unmet_one() {
+  open_attempts_gate
+  "$A" drop-criterion "$RUN_DIR" "$GATE_ISSUE" --why "Misread by the verifier" >/dev/null
+  assert_eq '[{"action":"drop","criterion":"It says hi","why":"Misread by the verifier"}]' "$(state_get '.tickets["1"].criteria_changes' | jq -c .)"
+  reverify
+  assert_eq "pass 1/1" "$JUDGE_OUT"
+}
+
+test_u_an_attempts_gate_offers_rewrite_and_drop_in_its_body_and_the_chat() {
+  open_attempts_gate
+  local body="" chat=""
+  body=$(jq -r .body "$FAKE_GH_DIR/issue-$GATE_ISSUE.json")
+  assert_contains "$body" "| 1 | It says hi |"
+  assert_contains "$body" "| rewrite |"
+  assert_contains "$body" "| drop it |"
+  chat=$("$A" chat "$RUN_DIR")
+  assert_contains "$chat" "| rewrite |"
+  assert_contains "$chat" "| drop it |"
+  assert_not_contains "$chat" "split into"
+}
+
+test_u_an_attempts_gate_whose_last_attempt_has_no_verdict_refuses_rewrite_and_drop() {
+  open_attempts_gate
+  # A later attempt crashed: the unmet verdict is not the last attempt's.
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].attempts = 2'
+  assert_status 6 "$A" rewrite "$RUN_DIR" "$GATE_ISSUE" --as "x"
+  assert_status 6 "$A" drop-criterion "$RUN_DIR" "$GATE_ISSUE" --why "x"
+  assert_not_contains "$("$A" chat "$RUN_DIR")" "| rewrite |"
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
 }
