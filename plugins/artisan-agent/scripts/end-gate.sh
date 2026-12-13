@@ -35,9 +35,14 @@
 #       (6) before approval (give approve --boundary) or once a PR is cut.
 #   end-gate.sh approve <run-dir> [--boundary slice|plan|ticket|run] [--by NAME]
 #                       [--why W] [--changed] [--keep-branches] [--merge|--release]
+#                       [--version X.Y.Z]
 #       --merge ('approve and merge') has finish merge each PR once every
 #       check on it has passed; --release ('approve, merge and release') also
 #       runs end_gate.release_command after (6 when there is none) (#861).
+#       With end_gate.release_version_file and release_changelog recorded,
+#       --release first commits the version (the next minor, or --version;
+#       6 unless newer X.Y.Z) and an entry from the merged tickets' titles to
+#       the integration branch, and the last PR carries it (#913).
 #       A run with no slice gate is one PR, with no boundary to give.
 #       the Artisan approves the end gate: refused (6) while a deferred gate
 #       other than an overrun gate is still open (a deferred overrun gate is
@@ -165,6 +170,8 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/lib/priority-lib.sh"
 # shellcheck source=lib/headless-lib.sh
 . "$SCRIPT_DIR/lib/headless-lib.sh"
+# shellcheck source=lib/release-lib.sh
+. "$SCRIPT_DIR/lib/release-lib.sh"   # the release settings and commit (#913)
 # shellcheck source=lib/miss-lib.sh
 . "$SCRIPT_DIR/lib/miss-lib.sh"   # find_miss, open_miss_reworks (#843, #844)
 state_require_jq
@@ -478,8 +485,11 @@ suite_tip() { git -C "$MAIN" rev-parse -q --verify "refs/heads/$(integration_bra
 suite_state() {
   local tip=
   tip=$(suite_tip)
-  get -r --arg tip "$tip" '(.plan.suite_command // "") as $cmd | .end_gate.suite // null
-    | if . == null then "missing" elif .tip != $tip or .command != $cmd then "stale"
+  # The release commit (#913) changes only the version and changelog, so a
+  # result for its parent stands for it.
+  get -r --arg tip "$tip" '(.plan.suite_command // "") as $cmd | (.end_gate.release // {}) as $r | .end_gate.suite // null
+    | if . == null then "missing"
+      elif (.tip != $tip and (.tip != $r.parent or $tip != $r.commit)) or .command != $cmd then "stale"
       elif .passed == true then "green" else "red" end'
 }
 need_suite_green() {
@@ -574,9 +584,13 @@ suite_section() {
   tip=$(suite_tip)
   if [ -z "$suite" ]; then echo "The plan has no suite command, so no full suite ran before the PRs."; return 0; fi
   st=$(suite_state)
+  # A green result for the release commit's parent stands (#913).
+  local ran="\`${tip:0:7}\`, the integration tip now"
+  [ "$(get -r '.end_gate.suite.tip // empty')" = "$tip" ] || [ "$st" = stale ] \
+    || ran="\`$(get -r '.end_gate.suite.tip[0:7]')\`, the release commit's parent"
   case "$st" in
-    green) echo "**Green** on \`${tip:0:7}\`, the integration tip now (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`$(suite_run_note)). \`cut\` is allowed." ;;
-    red) echo "**Red** on \`${tip:0:7}\`, the integration tip now (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`$(suite_run_note)). No PR is cut until a fix merges and \`end-gate.sh suite\` passes." ;;
+    green) echo "**Green** on $ran (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`$(suite_run_note)). \`cut\` is allowed." ;;
+    red) echo "**Red** on $ran (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`$(suite_run_note)). No PR is cut until a fix merges and \`end-gate.sh suite\` passes." ;;
     stale) echo "**Not run on the tip.** It last ran on \`$(get -r '.end_gate.suite.tip[0:7]')\` ($(get -r 'if .end_gate.suite.passed then "green" else "red" end')); the integration tip now is \`${tip:0:7}\`. \`cut\` waits for \`end-gate.sh suite\`." ;;
     *) echo "**Not run.** The integration tip is \`${tip:0:7}\`; \`cut\` waits for \`end-gate.sh suite\`." ;;
   esac
@@ -614,6 +628,7 @@ cmd_cut() {
   branch=$(jq -r .branch <<<"$pr"); base=$(jq -r .base <<<"$pr"); repo=$(get -r .repo)
   # One PR per run is the integration branch itself: nothing to build.
   [ "$(get -r '.end_gate.boundary.value')" = run ] || build_branch "$pr" "$(setup_decision "$n" decided bypass)"
+  [ "$n" != "$(jq length <<<"$plan")" ] || release_carry "$branch"
   if git -C "$MAIN" remote get-url origin >/dev/null 2>&1; then
     git -C "$MAIN" push -q origin "$branch:refs/heads/$branch" >&2 || die "could not push $branch"
   fi
@@ -697,6 +712,7 @@ packet() {
   [ -z "$(unruled)" ] || sync_unruled >/dev/null
   suite_section
   echo
+  [ -n "$URGENT" ] || release_section
   # The risk gates folded into the end gate (#241): their slice gate had
   # opened when they were raised; and the gates a small clean run carried
   # here (#407). Nothing when there are none.
@@ -1149,7 +1165,7 @@ cmd_approve() {
   [ $# -ge 1 ] || usage
   open_run "$1"
   shift
-  local by=Artisan why= set= changed=false st= b= issue= src= keep=false remote=false after=
+  local by=Artisan why= set= changed=false st= b= issue= src= keep=false remote=false after= version=
   while [ $# -gt 0 ]; do
     case "$1" in
       --boundary) [ $# -ge 2 ] || usage; set=$2; shift 2 ;;
@@ -1159,10 +1175,12 @@ cmd_approve() {
       --keep-branches) keep=true; shift ;;
       --merge) [ "$after" = release ] || after=merge; shift ;;
       --release) after=release; shift ;;
+      --version) [ $# -ge 2 ] || usage; version=$2; shift 2 ;;
       *) usage ;;
     esac
   done
   case "$set" in ""|slice|plan|ticket|run) ;; *) usage ;; esac
+  [ -z "$version" ] || [ "$after" = release ] || usage
   st=$(status_word)
   [ "$st" = not-due ] || [ -z "$(open_deferred)" ] \
     || refuse "deferred gates are still waiting here; answer each first: $(open_deferred)"
@@ -1193,6 +1211,19 @@ cmd_approve() {
     src=$(jq -r .source <<<"$b")
   else
     refuse "no pr-boundaries guardrail is recorded: the boundary is the Artisan's to approve. Proposed: one PR per slice (--boundary slice|plan|ticket|run)"
+  fi
+  [ -z "$version" ] || release_bumps \
+    || refuse "--version needs end_gate.release_version_file and release_changelog: the end gate writes no bump"
+  # The bump and entry the release will tag (#913), before anything is cut.
+  if [ "$after" = release ] && release_bumps; then
+    local made=
+    made=$(get -r '.end_gate.release.commit // empty')
+    [ -z "$made" ] || [ -z "$version" ] || [ "$version" = "$(get -r '.end_gate.release.version')" ] \
+      || refuse "$(get -r '.end_gate.release.version') is already committed to $(integration_branch) (${made:0:7}): approve it, or reset the branch first"
+    if [ -z "$made" ] || ! git -C "$MAIN" merge-base --is-ancestor "$made" "$(suite_tip)"; then
+      version=$(release_wanted "$version") || exit $?
+      release_commit "$version"
+    fi
   fi
   # Only an open gate's packet put the branches in front of the Artisan.
   [ "$st" != open ] || [ "$keep" = true ] || remote=true
@@ -1424,13 +1455,6 @@ wait_for_checks() {
     fi
     sleep "$poll"
   done
-}
-
-release_command() {
-  local f="$MAIN/.artisan-agent/config.yml"
-  [ -f "$f" ] || return 0
-  "$SCRIPT_DIR/config.sh" get end_gate.release_command --file "$f" | jq -r '. // empty' \
-    || die "could not read end_gate.release_command from $f"
 }
 
 # release_run: the project's release command, which tags and publishes, in a
