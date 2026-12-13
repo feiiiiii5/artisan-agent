@@ -667,6 +667,13 @@ test_facts_count_the_end_gates_ci_run_in_the_job_medians() {
     "$("$RETRO" facts "$RUN_DIR" | jq -c '.ci_jobs[] | select(.name == "tests") | [.runs, .median_queued_seconds, .median_run_seconds]')"
 }
 
+test_facts_count_a_workers_suite_run_left_out_of_ci_runs() {
+  sample_run; ci_records; seed_lessons
+  printf '{"tests":{"full_suite":{"ci_run":{"run_id":5,"jobs":[{"name":"tests","conclusion":"success","queued_seconds":400,"run_seconds":600}]}}}}' >"$RUN_DIR/results/11.1.result.json"
+  assert_eq '[4,130,380]' \
+    "$("$RETRO" facts "$RUN_DIR" | jq -c '.ci_jobs[] | select(.name == "tests") | [.runs, .median_queued_seconds, .median_run_seconds]')"
+}
+
 test_a_run_whose_ci_records_have_no_job_times_still_renders() {
   sample_run; seed_lessons
   mkdir -p "$RUN_DIR/results"

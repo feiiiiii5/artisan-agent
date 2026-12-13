@@ -269,8 +269,8 @@ def merge_gate_costs(s, merged):
 
 def ci_job_times(run_dir):
     """The median queue and run seconds of each CI job over the run's CI runs
-    (#954): every merge gate's record and every worker's ci_runs, under the
-    run folder's results/, and the end gate's suite record in merges/ (its log
+    (#954): every merge gate's record and every worker's ci_runs and suite run,
+    under the run folder's results/, and the end gate's suite record in merges/ (its log
     is plain output when the suite ran here). One figure per run and job, the
     last record of it that has times. Records from before #954 have none, so
     the list is empty."""
@@ -283,7 +283,10 @@ def ci_job_times(run_dir):
         if not isinstance(d, dict):
             continue
         # A merge result wraps its record; the end suite's log is the record.
-        for r in [d, d.get("record")] + list(d.get("ci_runs") or []):
+        tests = d.get("tests")
+        suite = tests.get("full_suite") if isinstance(tests, dict) else None
+        suite_run = suite.get("ci_run") if isinstance(suite, dict) else None
+        for r in [d, d.get("record"), suite_run] + list(d.get("ci_runs") or []):
             if not isinstance(r, dict):
                 continue
             for j in r.get("jobs") or []:
