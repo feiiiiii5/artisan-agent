@@ -8,6 +8,10 @@
 #     Markdown table. "body" is the table in the gate's issue body (its
 #     reslice and drop rows carry {{leaves}}, for the caller to fill in);
 #     "chat" is the shorter one gate-action.sh chat prints.
+#   criterion_choice_rows: the rows both tables list for changing a criterion
+#     (rewrite, drop it), as "choice@text in the gate body@text in the chat".
+#   criterion_choices_table body|chat: those two alone, for an attempts gate whose
+#     last verdict left criteria unmet (#906).
 #   unmeetable_choices_table body|chat: the choices of an exception gate
 #     whose ticket has a criterion no worker can meet (reason "unmeetable",
 #     #186), in the same two styles: split it into a Human check or a new
@@ -78,7 +82,6 @@ exception_choices_table() { # body|chat
   local style="$1" choice="" in_body="" in_chat="" head="Choice"
   [ "$style" != body ] || head="Say"
   printf '| %s | Does |\n|---|---|\n' "$head"
-  # choice @ text in the gate body @ text in the chat
   while IFS='@' read -r choice in_body in_chat; do
     if [ "$style" = body ]; then
       printf '| %s | %s |\n' "$choice" "$in_body"
@@ -96,6 +99,40 @@ retry or take, a bug@with retry with notes or take it myself, also records a bug
 ROWS
 }
 
+# choice @ text in the gate body @ text in the chat
+criterion_choice_rows() {
+  cat <<'ROWS'
+rewrite@you give the criterion's new wording; a fresh verifier judges the same commit against it (`rewrite --as`)@your wording; the same commit verified again
+drop it@the criterion is dropped with your reason; a fresh verifier judges the same commit on the rest (`drop-criterion --why`)@dropped with your reason; the same commit verified again
+ROWS
+}
+
+criterion_choices_table() { # body|chat
+  local style="$1" choice="" in_body="" in_chat="" head="Choice"
+  [ "$style" != body ] || head="Say"
+  printf '| %s | Does |\n|---|---|\n' "$head"
+  while IFS='@' read -r choice in_body in_chat; do
+    if [ "$style" = body ]; then
+      printf '| %s | %s |\n' "$choice" "$in_body"
+    else
+      printf '| %s | %s |\n' "$choice" "$in_chat"
+    fi
+  done < <(criterion_choice_rows)
+}
+
+unmeetable_choice_rows() {
+  cat <<'ROWS'
+split into a Human check@the criterion moves to the ticket's Human check (`ready-for-human`, next slice gate); a fresh verifier judges the same commit on the rest (`split --human`)@to its Human check; the same commit verified again
+split into a new ticket@the criterion becomes a new `needs-triage` ticket, outside this run; a fresh verifier judges the same commit on the rest (`split --ticket`)@to a new needs-triage ticket; the same commit verified again
+ROWS
+  criterion_choice_rows
+  cat <<'ROWS'
+retry anyway@a fresh worker on the same branch, one more attempt, told you judge the criterion meetable and given your notes@a fresh worker, one more attempt
+bypass@leaves the run; its dependents go ahead without it; recorded with who@out of the run; its dependents go ahead
+defer@its dependents go ahead now; this gate stays open until the end gate@its dependents go ahead; the gate waits for the end gate
+ROWS
+}
+
 unmeetable_choices_table() { # body|chat
   local style="$1" choice="" in_body="" in_chat="" head="Choice"
   [ "$style" != body ] || head="Say"
@@ -107,13 +144,5 @@ unmeetable_choices_table() { # body|chat
     else
       printf '| %s | %s |\n' "$choice" "$in_chat"
     fi
-  done <<'ROWS'
-split into a Human check@the criterion moves to the ticket's Human check (`ready-for-human`, next slice gate); a fresh verifier judges the same commit on the rest (`split --human`)@to its Human check; the same commit verified again
-split into a new ticket@the criterion becomes a new `needs-triage` ticket, outside this run; a fresh verifier judges the same commit on the rest (`split --ticket`)@to a new needs-triage ticket; the same commit verified again
-rewrite@you give the criterion's new wording; a fresh verifier judges the same commit against it (`rewrite --as`)@your wording; the same commit verified again
-drop it@the criterion is dropped with your reason; a fresh verifier judges the same commit on the rest (`drop-criterion --why`)@dropped with your reason; the same commit verified again
-retry anyway@a fresh worker on the same branch, one more attempt, told you judge the criterion meetable and given your notes@a fresh worker, one more attempt
-bypass@leaves the run; its dependents go ahead without it; recorded with who@out of the run; its dependents go ahead
-defer@its dependents go ahead now; this gate stays open until the end gate@its dependents go ahead; the gate waits for the end gate
-ROWS
+  done < <(unmeetable_choice_rows)
 }
