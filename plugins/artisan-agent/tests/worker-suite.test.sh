@@ -524,9 +524,31 @@ test_ws_a_flaky_red_suite_runs_again_on_the_same_tree() {
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_eq "suite-box true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")"
   [ -e "$TEST_TMPDIR/ran" ] || fail "the suite did not run again after a red entry"
+  [ -f "$(jq -r .ledger <<<"$OUT")" ] || fail "the green rerun was not ledgered: $OUT"
   : >"$FAKE_SSH_LOG"; ws_run
   assert_eq "ledger true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" "the green entry is reused"
   assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
+}
+
+# The wall clock steps back (WSL2, about 2s): a run timed across the step
+# would count negative seconds, which checks.sh record refuses, and the green
+# entry would be lost (#879).
+test_ws_a_green_run_is_ledgered_when_the_clock_steps_back_during_it() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  # every `date +%s` reads 2s earlier than the one before
+  cat >"$TEST_TMPDIR/bin/date" <<SH
+#!/bin/sh
+[ "\$*" = +%s ] || exec $(command -v date) "\$@"
+n=\$(cat '$TEST_TMPDIR/clock' 2>/dev/null || echo 2000000000)
+echo \$((n - 2)) >'$TEST_TMPDIR/clock'
+echo \$n
+SH
+  chmod +x "$TEST_TMPDIR/bin/date"
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq 0 "$(jq -r .seconds <<<"$OUT")" "a run is never timed below zero"
+  [ -f "$(jq -r .ledger <<<"$OUT")" ] || fail "the green run was not ledgered: $OUT"
 }
 
 # A green joined rerun is ledgered under each check's own command too (#740),
