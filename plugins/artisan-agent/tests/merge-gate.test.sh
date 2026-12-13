@@ -1166,6 +1166,28 @@ test_mg_reuse_a_run_whose_name_shows_an_empty_tests_input_is_full() {
   assert_eq 9100 "$(jq -r .reused <<<"$SK_OUT")" "$SK_OUT"
 }
 
+# The release skip (#168) rides over a green run, so that run must show it ran
+# in full too (#952): otherwise a selection vouches for the merge through it.
+# The candidate differs from the worker's run only by CHANGELOG.md.
+test_mg_skip_over_a_selected_run_runs_the_gate() {
+  local title=""
+  for title in "ci (macos=true, tests=a.test.sh)" "ci (macos=true)"; do
+    rm -rf "$TEST_TMPDIR"/*
+    declare_tests_input "$title"
+    skip_commit CHANGELOG.md
+    skip_gate "${SKIP_PATHS[@]}" --reuse-run 9100 --reuse-sha "$RU_W"
+    dispatched || fail "skipped over a run named '$title': $SK_OUT"
+    assert_eq null "$(jq -r '.skipped // null' <<<"$SK_OUT")" "$title"
+  done
+}
+
+test_mg_skip_over_a_run_whose_name_shows_an_empty_tests_input_skips() {
+  declare_tests_input "ci (macos=true, tests=)"
+  skip_commit CHANGELOG.md
+  skip_gate "${SKIP_PATHS[@]}"
+  assert_eq "true 9100" "$(jq -r '"\(.skipped) \(.relied_on.run_id)"' <<<"$SK_OUT")" "$SK_OUT"
+}
+
 test_mg_reuse_a_green_run_of_another_workflow_runs_the_gate() {
   setup_reuse
   jq '.workflowName = "lint.yml"' "$FAKE_GH_DIR/run-9100.json" >"$TEST_TMPDIR/r" && mv "$TEST_TMPDIR/r" "$FAKE_GH_DIR/run-9100.json"
