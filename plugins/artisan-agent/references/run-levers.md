@@ -51,6 +51,20 @@ lever.sh urgent <run> <ticket> --model M --estimate-usd N [--title T] [--escalat
 
   `urgent-finish` merges `main` into the integration branch, runs the plan's **full suite** there (red undoes the merge, queues a decision, exit 7), marks the ticket merged and removes `in-run`. Then `wave.sh close <run> <t>` closes it on the tracker. A merge conflict with `main` gets the one `/artisan-agent:resolve-conflicts` try every merge gets: `urgent-finish` leaves the merge in progress, records it (`tickets.<t>.resolve`, with a `sync` block) and exits 11 naming the paths; then `wave.sh resolved <run> <t>` (adding `--gave-up` after UNRESOLVED) commits it and runs the full suite through the detached merge gate (exit 20 while it runs; `wave.sh merge <run> <t>` finishes it). Green marks the ticket shipped as above. A failed or already-used try, or a red suite, aborts or undoes the merge and queues an `exception` decision naming the ticket and paths (`wave.sh status` lists it); the urgent ticket is not blocked, its PR being merged.
 
+## Relaunching the orchestrator
+
+To move a run onto a plugin version the chat has just loaded, or to make the orchestrator act on something it missed (an urgent ticket it hasn't dispatched), relaunch it. Never kill its `claude` process: that exit is judged a crash and counted against `orchestrator_restarts`.
+
+```bash
+wave.sh relaunch <run> [--why W]
+```
+
+- It asks the orchestrator to stop at its next safe point: `relaunch.json` in the run folder names it, and the command waits until no `wave.sh merge` or `resolved` is running (the merge hold, `merge.hold`), no conflict waits on its one resolution try (a ticket's `resolve.outcome` is `pending`; the hold stays free meanwhile, so `resolved` can finish it; one an earlier orchestrator left behind holds nothing, as the next merge abandons it) and no local merge gate runs. A detached CI merge gate may keep running; the next orchestrator finishes it. A merge the orchestrator starts while the relaunch waits waits too (exit 3 after `ARTISAN_MERGE_HOLD_WAIT` seconds, default 90), and is stopped with the orchestrator before it merges anything.
+- It then stops the orchestrator's runner, waits for its exit and runs `wave.sh launch` from the caller's own plugin scripts, so the new orchestrator runs on the plugin version now loaded. Its output is launch's (`orchestrator-w<n> <attempt> <pid>`); start `wave.sh wait` again as after any launch.
+- The exit is clean: the orchestrator's `exit` records `relaunch: {why, at}` and a `relaunch` event is logged. No restart is counted, no decision is queued, and `wave.sh status` shows no `orchestrator-restart:` line.
+- The new orchestrator is named `(relaunched)`, and its prompt tells it to run `lever.sh pending` and dispatch each urgent ticket it lists before anything else.
+- 6: no orchestrator is running (use `wave.sh launch`). 3: the safe point, or the exit, did not come within `ARTISAN_RELAUNCH_WAIT` seconds (default 3600); nothing was stopped if the safe point never came.
+
 ## Starting `/implement-plan` while a run holds the lock
 
 The run-start hook (`guard/protect.sh run-start`) refuses a second plan and leaves it as a `plan` issue. It lets two requests through to the add-work flow instead, because they are not a second run: a request whose first word is `add` (or `add-work`) and that names the tickets to add (`#45`), and one whose first word is `urgent` (or `--urgent`) and names the urgent ticket. `add login page` names no ticket, so it is a new plan and is refused as before. The chat then follows `skills/implement-plan/SKILL.md`, "Adding to a running run".

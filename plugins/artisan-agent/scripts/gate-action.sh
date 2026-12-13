@@ -81,6 +81,11 @@
 #       verifier judges the same commit (no attempt used), and the gate
 #       closes. On this gate retry ("retry anyway") takes --notes as
 #       optional. reslice, take and drop work here too.
+#       rewrite and drop-criterion also work on an attempts gate (reason
+#       "gave-up" or "blocked") whose last attempt's verdict has unmet criteria (#906),
+#       when the verdict itself is wrong: C counts those, and the same commit
+#       is judged again, using no attempt. Refused (6) when the last attempt
+#       has no verdict with an unmet criterion (a crash, a timeout).
 #   gate-action.sh repaired <run-dir> <issue> [--by NAME] [--why W]
 #       an exception gate opened only because of the stream-json miscount
 #       (#151): once sweep.sh repair has taken the ticket's failed attempts
@@ -821,12 +826,43 @@ unmeetable_only() { # issue
     || refuse "#$1 is not about a criterion no worker can meet: answer it with retry, reslice, take, drop, bypass or defer"
 }
 
+# unmet_criteria <ticket>: the criteria the verdict on the ticket's last
+# attempt left unmet, as a JSON array; empty when that attempt has no verdict
+# (a crash, a timeout) or the criteria changed since it (#906).
+unmet_criteria() {
+  get -c --arg t "$1" '.tickets[$t] as $k | ($k.verifications // [] | last) as $v
+    | if $v.verdict == "fail" and $v.worker_attempt == $k.attempts and ($v.superseded != true)
+      then [$k.evidence.acceptance[]? | select((.met | not) and .human != true and .gate != true) | .criterion]
+      else [] end'
+}
+
+# attempts_unmet <reason> <ticket>: unmet_criteria for a gate opened after the
+# last attempt, else []. Such a gate reads "gave-up", or "blocked" when an
+# attempt added no failure (retry anyway, a requeue).
+attempts_unmet() {
+  case "$1" in gave-up | blocked) unmet_criteria "$2" ;; *) echo '[]' ;; esac
+}
+
+# gate_criteria: the criteria the found gate lets the Artisan change.
+gate_criteria() {
+  case "$(g '.reason // ""')" in
+    unmeetable) g -c '[(.unmeetable // [])[] | .criterion]' ;;
+    *) attempts_unmet "$(g '.reason // ""')" "$(g .ticket)" ;;
+  esac
+}
+
+changeable_only() { # issue
+  exception_only "$1"
+  [ "$(gate_criteria)" != '[]' ] \
+    || refuse "#$1 has no criterion to change: it is not about a criterion no worker can meet, and no verdict on its last attempt left one unmet; answer it with retry, reslice, take, drop, bypass or defer"
+}
+
 # picked_criteria [one]: the gate's listed criteria that --criterion names
 # (its text, or its number in the gate's list), as a JSON array, in the
 # order named; every listed one when none is named. "one": exactly one.
 picked_criteria() {
   local listed="" out='[]' c="" n=""
-  listed=$(g -c '[(.unmeetable // [])[] | .criterion]')
+  listed=$(gate_criteria)
   if [ -z "$CRITS" ]; then
     out=$listed
   else
@@ -891,6 +927,11 @@ A fresh verifier judges the same commit against the changed criteria; no worker 
   record_answer decided "$choice" outcome '
     .tickets[$t] |= (.status = "returned" | .pid = null | del(.blocked_reason)
       | (if .unmeetable then .unmeetable.status = "answered" else . end)
+      # An overturned verdict is no failure of its attempt (#906): a rejudge
+      # that fails records it afresh.
+      | (if ((.verifications // []) | last | .verdict) == "fail"
+         then .verifications[-1].worker_attempt as $n | .failures |= map(select(.attempt != $n))
+         else . end)
       | (if ((.verifications // []) | length) > 0 and (.verifications[-1].verdict != null)
          then .verifications[-1].superseded = true | (if .evidence.verdict == "pass" then .evidence = null else . end)
          else . end)
@@ -967,7 +1008,7 @@ cmd_rewrite() {
   shift 2
   CRIT_OK=1 parse_opts "$@"
   [ -n "$AS" ] || usage
-  unmeetable_only "$issue"
+  changeable_only "$issue"
   crit=$(picked_criteria one)
   REDIRECT=
   hold
@@ -984,7 +1025,7 @@ cmd_drop_criterion() {
   shift 2
   CRIT_OK=1 parse_opts "$@"
   [ -n "$WHY" ] || usage
-  unmeetable_only "$issue"
+  changeable_only "$issue"
   crit=$(picked_criteria)
   REDIRECT=
   hold
@@ -1086,9 +1127,11 @@ reason_of() { # ticket
 }
 
 exception_body() { # gate-json
-  local tbl=""
+  local tbl="" unmet='[]'
   if [ "$(jq -r '.reason // ""' <<<"$1")" = unmeetable ]; then tbl=$(unmeetable_choices_table body); else tbl=$(exception_choices_table body); fi
-  jq -r --slurpfile s "$FILE" --arg tbl "$tbl" '
+  unmet=$(attempts_unmet "$(jq -r '.reason // ""' <<<"$1")" "$(jq -r .ticket <<<"$1")")
+  [ "$unmet" = '[]' ] || tbl=$tbl$'\n'$(criterion_choices_table body | tail -n +3)
+  jq -r --slurpfile s "$FILE" --arg tbl "$tbl" --argjson unmet "$unmet" '
     . as $gt | $s[0] as $s | $gt.ticket as $t | $s.tickets[$t] as $k | $s.plan.tickets[$t] as $p
     | ($gt.downstream // ($gt.dependents | map(.number))) as $dn
     | (if $dn == [] then "" else "; " + ($dn | map("#" + .) | join(", ")) + " (everything that depends on it, directly or through others) leave(s) the run with it and go back to `needs-triage`" end) as $leaves
@@ -1121,6 +1164,15 @@ exception_body() { # gate-json
        "|---|---|---|---|",
        (to_entries[] | [(.key + 1 | tostring), .value.criterion, (.value.why // "-"), (.value.verifier_why // "-")]
         | map(gsub("[|\n]"; " ")) | "| \(join(" | ")) |"),
+       ""),
+    ($unmet | select(length > 0)
+     | "## Unmet criteria",
+       "",
+       "If the verdict is wrong because of a criterion\u2019s wording, rewrite or drop it: a fresh verifier judges the same commit, using no attempt. Name one with `--criterion` (its number or text).",
+       "",
+       "| # | Criterion |",
+       "|---|---|",
+       (to_entries[] | "| \(.key + 1) | \(.value | gsub("[|\n]"; " ")) |"),
        ""),
     (if $k.suite.log then "The suite log: `\($k.suite.log)` in the run folder.\n" else empty end),
     # A red CI merge gate (#176): the tests its last failed attempt broke.
@@ -1306,6 +1358,21 @@ cmd_chat() {
     echo "A gate whose ticket has criteria no worker can meet (gate-action.sh split, rewrite, drop-criterion, retry):"
     echo
     unmeetable_choices_table chat
+  fi
+  local issue="" t="" reason="" unmet="" offered=""
+  while read -r issue t reason; do
+    [ -n "$issue" ] || continue
+    unmet=$(attempts_unmet "$reason" "$t")
+    [ "$unmet" != '[]' ] || continue
+    offered+="#$issue: $(jq -r 'to_entries | map("\(.key + 1). \(.value)") | join("; ")' <<<"$unmet")"$'\n'
+  done < <(get '(.exception_gates // [])[] | select((.status == "open" or .status == "deferred")) | "\(.issue) \(.ticket) \(.reason)"')
+  if [ -n "$offered" ]; then
+    echo
+    echo "A gate whose last attempt left criteria unmet, when the verdict itself is wrong (gate-action.sh rewrite, drop-criterion):"
+    echo
+    printf '%s' "$offered"
+    echo
+    criterion_choices_table chat
   fi
 }
 

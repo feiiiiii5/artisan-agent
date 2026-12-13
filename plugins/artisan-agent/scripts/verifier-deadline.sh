@@ -16,8 +16,8 @@
 #       has none, so the deadline is the fixed value, not a guess).
 #
 # The checks the verifier will run are the recorded ones (checks.sh json),
-# less SUITE_CMD (--leave: the check that is the run's suite command, which
-# a verifier on a CI machine leaves to the merge gate) and the checks
+# less those in SUITE_CMD (--leave: the run's suite command, which a verifier
+# on a CI machine leaves to the merge gate; checks.sh in-suite) and the checks
 # checks.sh ci-only lists. Their measured time is the slowest `seconds` each
 # command took in any earlier verifier's checks output,
 # RUNS_DIR/*/verify/checks/*.json (checks.sh run records it), summed.
@@ -69,6 +69,10 @@ json=$("$SCRIPT_DIR/checks.sh" json ${where[@]+"${where[@]}"}) || exit 1
 ci=$("$SCRIPT_DIR/checks.sh" ci-only ${where[@]+"${where[@]}"} | jq -Rsc 'split("\n") | map(select(. != ""))') || exit 1
 
 # Every earlier verifier's measured results, one {command, seconds} per line.
+left='[]'
+if [ -n "$leave" ]; then
+  left=$("$SCRIPT_DIR/checks.sh" in-suite --suite "$leave" ${where[@]+"${where[@]}"} | jq -Rsc 'split("\n") | map(select(. != ""))') || exit 1
+fi
 hist='[]'
 files=()
 if [ -n "$history" ] && [ -d "$history" ]; then
@@ -97,13 +101,13 @@ if [ -n "$suite" ] && [ -n "$history" ] && [ -d "$history" ]; then
   fi
 fi
 # The histories grow with the runs, so they reach jq on stdin (jq-args).
-printf '%s\n%s\n' "$hist" "$recent" | jq -s --argjson j "$json" --argjson ci "$ci" --arg leave "$leave" \
+printf '%s\n%s\n' "$hist" "$recent" | jq -s --argjson j "$json" --argjson ci "$ci" --argjson leave "$left" \
   --arg suite "$suite" --argjson gate "$suite_seconds" --argjson sdef "$SUITE_DEFAULT_SECONDS" \
   --argjson crit "$criteria" --argjson runs "$runs" --argjson fixed "$FIXED_SECONDS" \
   --argjson floor "$ALLOWANCE_FLOOR_SECONDS" --argjson per "$PER_CRITERION_SECONDS" '
   .[0] as $hist | .[1] as $recent
   | ([$crit * $per, $floor] | max) as $allow
-  | (if $j.recorded then [$j.checks[].command | select(. != $leave and (. as $c | $ci | index($c) | not))] else [] end) as $run
+  | (if $j.recorded then [$j.checks[].command | select(. as $c | ($leave + $ci) | index($c) | not)] else [] end) as $run
   | ($run | map(. as $c | [$hist[] | select(.command == $c) | .seconds] | if length == 0 then null else max end)) as $times
   | (if ($j.recorded | not) then
       {deadline_seconds: $fixed, measured_seconds: 0, allowance_seconds: $allow, criteria: $crit, source: "default", runs: $runs,

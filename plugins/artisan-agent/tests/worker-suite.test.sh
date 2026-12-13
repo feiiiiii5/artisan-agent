@@ -760,6 +760,67 @@ test_ws_over_ssh_a_suite_past_timeout_minutes_is_stopped_too() {
   assert_eq true "$(jq -r .timed_out <<<"$OUT")"
 }
 
+# #880: the timer counts monotonic seconds, so whether it stopped the run can't
+# be read off the wall clock: here the clock steps back 100 s while the suite runs.
+test_ws_a_suite_stopped_at_the_limit_is_a_timeout_when_the_clock_stepped_back() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  printf '#!/bin/sh\nif [ "$1" = +%%s ] && [ -e "%s/stepped" ]; then echo $(( $(%s +%%s) - 100 )); else exec %s "$@"; fi\n' \
+    "$TEST_TMPDIR" "$(command -v date)" "$(command -v date)" >"$TEST_TMPDIR/bin/date"
+  chmod +x "$TEST_TMPDIR/bin/date"
+  printf '#!/bin/sh\ntouch "%s/stepped"\nsleep 120\n' "$TEST_TMPDIR" >"$W/suite.sh"
+  git -C "$W" commit -q -am "a slow suite"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=8 ws_run --timeout-minutes 9
+  assert_eq 19 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "null true" "$(jq -r '"\(.passed) \(.timed_out)"' <<<"$OUT")"
+}
+
+test_ws_a_slow_clone_does_not_turn_a_timeout_red() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  slow_suite 120
+  printf '#!/bin/sh\ncase " $* " in *" fetch -q "*) sleep 6 ;; esac\nexec %s "$@"\n' "$(command -v git)" >"$TEST_TMPDIR/bin/git"
+  chmod +x "$TEST_TMPDIR/bin/git"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=8 ws_run --timeout-minutes 9
+  assert_eq 19 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "null true" "$(jq -r '"\(.passed) \(.timed_out)"' <<<"$OUT")"
+}
+
+test_ws_a_setup_that_exits_124_itself_within_the_limit_is_a_setup_failure() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  set_setup 'exit 124'
+  ARTISAN_SUITE_TIMEOUT_SECONDS=60 ws_run --timeout-minutes 9
+  assert_eq 17 "$RC" "$OUT"
+  assert_eq "setup null" "$(jq -r '"\(.reason) \(.timed_out)"' <<<"$OUT")"
+}
+
+test_ws_without_timeout_the_limit_stops_the_suite_and_its_own_124_stays_red() {
+  setup_project; fake_ssh; no_timeout_on_host; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  slow_suite 120
+  ARTISAN_SUITE_TIMEOUT_SECONDS=2 ws_run --timeout-minutes 9
+  assert_eq 19 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  printf '#!/bin/sh\nexit 124\n' >"$W/suite.sh"
+  git -C "$W" commit -q -am "a suite whose own timeout fired"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=60 ws_run --timeout-minutes 9
+  assert_eq 7 "$RC" "$OUT"
+}
+
+test_ws_a_joined_suite_with_a_ci_only_check_is_stopped_at_the_limit_too() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  printf '# Standards\n\n## Checks\n\n- `echo lint ok`: proven to fail on 2026-11-22, breaking: x\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: y\n- `./ci.sh`: proven to fail on 2026-11-22, breaking: z (needs: ci)\n' >"$W/CODING_STANDARDS.md"
+  slow_suite 120
+  ARTISAN_SUITE_TIMEOUT_SECONDS=4 ws_run --timeout-minutes 9
+  assert_eq 19 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "true ./ci.sh" "$(jq -r '"\(.timed_out) \(.left_out[0].command)"' <<<"$OUT")"
+}
+
+test_ws_a_suite_that_exits_89_itself_within_the_limit_is_red_not_a_timeout() {
+  setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
+  printf '#!/bin/sh\nexit 89\n' >"$W/suite.sh"
+  git -C "$W" commit -q -am "a suite that exits 89"
+  ARTISAN_SUITE_TIMEOUT_SECONDS=60 ws_run --timeout-minutes 9
+  assert_eq 7 "$RC" "$OUT"
+  assert_eq "false null" "$(jq -r '"\(.passed) \(.timed_out)"' <<<"$OUT")"
+}
+
 test_ws_a_suite_within_timeout_minutes_is_unchanged() {
   setup_project; fake_ssh; unset FAKE_SSH_UP; export ARTISAN_SUITE_HOST_NAMES=suite-box
   ws_run --timeout-minutes 9
