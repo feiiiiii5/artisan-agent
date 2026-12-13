@@ -292,7 +292,8 @@
 #                           again for the exit (default 3600)
 #
 # Exit status: 0 ok, 1 error, 2 usage, 3 lock held or an orchestrator still
-# running, 4 outside the scope, 5 a blocker not merged, 6 merge refused or
+# running (relaunch: no safe point or exit in time; merge, resolved: a
+# relaunch held the merge hold), 4 outside the scope, 5 a blocker not merged, 6 merge refused or
 # conflicted, or a worktree_setup failure (dispatch, start), 7 suite red,
 # 8 worker still running, 9 no free slot, 10 expected files overlap,
 # 11 conflict awaiting its one resolution try,
