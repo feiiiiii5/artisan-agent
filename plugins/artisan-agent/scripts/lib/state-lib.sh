@@ -735,6 +735,12 @@ STATE_JQ_DEFS='
   # waiting at its exception gate.
   def requeues_ticket($dec):
     ($dec | ticket_exception) and (.tickets[$dec.ticket].status == "blocked" or decision_gate($dec.id) != null);
+  # Whether an answer to decision $dec queues its ticket again with the ruling
+  # (#976): a design question its ticket is still blocked on. A ticket with an
+  # exception decision waiting is that decision to answer, not this one.
+  def takes_ruling($dec):
+    $dec.kind == "design" and .tickets[$dec.ticket].status == "blocked"
+    and ([.decisions[] | select(.ticket == $dec.ticket and .status == "waiting" and ticket_exception)] == []);
   # A retry needs its note, except at an unmeetable gate, as on gate-action.sh.
   def retry_needs_note($dec):
     $dec.kind == "base-red" or (requeues_ticket($dec) and $dec.reason != "unmeetable");
@@ -769,13 +775,22 @@ STATE_JQ_DEFS='
   # retry on the exception decision of a ticket (#920) does what gate-action.sh
   # retry does: queued for a fresh worker with the note and one more attempt, and
   # its exception gate, if it has one, decided; sweep.sh closes the gate issue.
+  # Any answer to a design question (#976) queues its ticket with the ruling as
+  # steering, no attempt used.
   def apply_decision($id; $d; $at):
     . as $s0
     | ([.decisions[] | select(.id == $id and .status == "waiting")] | first) as $dec
     | if $dec == null then . else
         decide($id; $d; $at)
         | event({event: "decided", decision: $id, kind: $dec.kind, choice: $d.choice, by: $d.by}; $at)
-        | if $d.choice != "retry" then .
+        | if $s0 | takes_ruling($dec) then
+            steered($dec.ticket;
+              "Your design question was: \($dec.question) The ruling: \($d.choice)"
+              + (if ($d.note // "") == "" then "" else ". \($d.note)" end)
+              + (if $dec.recommendation then " (The recommendation had been: \($dec.recommendation))" else "" end);
+              $at)
+            | del(.tickets[$dec.ticket].blocked_reason)
+          elif $d.choice != "retry" then .
           elif $dec.kind == "base-red" and $s0.base_park != null then
             reduce ($s0.base_park | (.tickets // [.ticket])[] | select(. as $t | $s0.tickets[$t].status == "returned")) as $t (.;
               steered($t; $d.note; $at))
