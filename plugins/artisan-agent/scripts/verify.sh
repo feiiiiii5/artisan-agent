@@ -348,7 +348,7 @@ cmd_start() {
   checks=$("$SCRIPT_DIR/checks.sh" json --file "$std") || die "could not read the recorded checks in $std"
   cout="$RUN_DIR/verify/checks/$t.$v.json"
   # On a machine whose merge gate runs on CI (merge-gate.sh), the verifier
-  # leaves a recorded check that is the run's suite command to that gate, as a
+  # leaves the recorded checks the run's suite command takes to that gate, as a
   # worker does (checks.sh run --worker); it runs every other recorded check.
   gate=$(run_gate_mode) || die "could not tell this machine's merge gate mode (merge-gate.sh show)"
   if [ -n "$suite" ] && [ "$gate" = ci ]; then leave=$suite; fi
@@ -358,10 +358,11 @@ cmd_start() {
     || die "could not read the recorded checks in $std"
   if [ "$gate" = ci ] && { [ -n "$leave" ] || [ "$cionly" != '[]' ]; }; then worker=1; fi
   # The recorded checks that suite command takes (all of them when it joins
-  # them all, #884): the verifier runs none of these.
+  # them all, #884): the verifier runs none of these. A CI-only one among them
+  # is the worker's CI run's, as below, not the merge gate's.
   local left='[]'
   if [ -n "$leave" ]; then
-    left=$("$SCRIPT_DIR/checks.sh" in-suite --file "$std" --suite "$leave" | jq -Rsc 'split("\n") | map(select(. != ""))') \
+    left=$("$SCRIPT_DIR/checks.sh" in-suite --file "$std" --suite "$leave" | jq -Rsc --argjson ci "$cionly" 'split("\n") | map(select(. != "")) - $ci') \
       || die "could not read the recorded checks in $std"
   fi
   # On a local gate it runs the suite too, so it leaves out only those (#542).
