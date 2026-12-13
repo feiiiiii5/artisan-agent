@@ -39,3 +39,4 @@ Each rule here is enforced by the named test under `plugins/artisan-agent/tests/
 - `hooks.json` is generated: change the generator, not the file (`main-checkout`).
 - Before hand-in, run `bash plugins/artisan-agent/tests/run.sh --guard` as well as the tests covering your change.
 - Apple's bash 3.2 reads ranges such as `[a-z]` by the locale. Set `LC_ALL=C` where a bash pattern must tell upper case from lower.
+- A ticket that changes how runs check work (`verify.sh`, `worker-suite.sh`, `selection.sh`, `checks.sh`, `tests/run.sh`, the merge gates) is built outside a run, one PR at a time with CI as its gate; runs carry everything else. A bug in those scripts blocks the run meant to fix it (run p867-1212).
