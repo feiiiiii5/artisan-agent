@@ -1479,7 +1479,7 @@ earlier_run() { # sha title
     url: "https://github.com/local/sample/actions/runs/8000", jobs: [{name: "bash", conclusion: "success"}]}' >"$FAKE_GH_DIR/run-8000.json"
 }
 
-ci_dispatches() { grep -c '^workflow run' "$FAKE_GH_DIR/calls" 2>/dev/null || true; }
+ci_dispatches() { { cat "$FAKE_GH_DIR/calls" 2>/dev/null || true; } | grep -c '^workflow run' || true; }
 ran_here() { [ -e "$TEST_TMPDIR/suite-ran-here" ]; }
 
 test_suite_on_ci_records_a_passed_full_run_on_the_tip_tree_and_runs_nothing() {
