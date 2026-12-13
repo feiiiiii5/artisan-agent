@@ -462,6 +462,46 @@ test_check_flags_a_journey_step_ticket_with_no_built_screenshot_criterion() {
   "$TP" check "$PLANS" --graph "$GRAPH"
 }
 
+# Criteria that come from a triage comment: a body checklist would replace them
+# all, so the advice names that comment (#897).
+test_the_screenshot_flag_names_the_triage_comment_the_criteria_come_from() {
+  use_fake_gh
+  local url=https://github.com/local/sample/issues/1#issuecomment-77 line="A built screenshot of each changed step is captured"
+  jq '.body = "Steps: Checkout: Pay"' "$FAKE_GH_DIR/issue-1.json" >"$FAKE_GH_DIR/t" && mv "$FAKE_GH_DIR/t" "$FAKE_GH_DIR/issue-1.json"
+  printf '## Agent Brief (triage)\n\n**Acceptance criteria:**\n- [ ] shows the total\n- [ ] keeps the plan\n' >"$FAKE_GH_DIR/comments-1.md"
+  "$TP" graph --repo local/sample 1 >"$TEST_TMPDIR/graph.json"
+  GRAPH=$TEST_TMPDIR/graph.json PLANS=$TEST_TMPDIR/plans.json
+  # gh gives each comment a url, which graph keeps as the source; the fake gives none.
+  assert_eq "comment" "$(jq -r '.tickets["1"].acceptance_source' "$GRAPH")"
+  jq --arg u "$url" '.tickets["1"] |= (.estimate_usd = 1 | .acceptance_source = $u)' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
+  "$TP" propose --graph "$GRAPH" --budget 6 >"$PLANS"
+  local out=""
+  out=$("$TP" check "$PLANS" --graph "$GRAPH" 2>&1 || true)
+  assert_contains "$out" "triage comment ($url)"
+  assert_contains "$out" "not the body"
+  assert_not_contains "$out" '`## Acceptance criteria` checklist'
+  # Following it: the line goes into the comment's list, and graph keeps every earlier one.
+  printf -- '- [ ] %s\n' "$line" >>"$FAKE_GH_DIR/comments-1.md"
+  assert_eq "shows the total|keeps the plan|$line" "$("$TP" graph --repo local/sample 1 | jq -r '.tickets["1"].acceptance | join("|")')"
+}
+
+# A body list under a label, not a heading: a new "## Acceptance criteria"
+# section would replace it, so the advice names the list already there (#897).
+test_the_screenshot_flag_keeps_a_labelled_body_list() {
+  use_fake_gh
+  local line="A built screenshot of each changed step is captured"
+  jq '.body = "Steps: Checkout: Pay\n\n**Acceptance criteria:**\n- [ ] shows the total\n- [ ] keeps the plan"' "$FAKE_GH_DIR/issue-1.json" >"$FAKE_GH_DIR/t" && mv "$FAKE_GH_DIR/t" "$FAKE_GH_DIR/issue-1.json"
+  GRAPH=$TEST_TMPDIR/graph.json PLANS=$TEST_TMPDIR/plans.json
+  "$TP" graph --repo local/sample 1 | jq '.tickets["1"].estimate_usd = 1' >"$GRAPH"
+  "$TP" propose --graph "$GRAPH" --budget 6 >"$PLANS"
+  local out=""
+  out=$("$TP" check "$PLANS" --graph "$GRAPH" 2>&1 || true)
+  assert_contains "$out" "to the list its criteria are already in"
+  assert_contains "$out" 'start no new `## Acceptance criteria` section'
+  jq --arg l "$line" '.body += "\n- [ ] " + $l' "$FAKE_GH_DIR/issue-1.json" >"$FAKE_GH_DIR/t" && mv "$FAKE_GH_DIR/t" "$FAKE_GH_DIR/issue-1.json"
+  assert_eq "shows the total|keeps the plan|$line" "$("$TP" graph --repo local/sample 1 | jq -r '.tickets["1"].acceptance | join("|")')"
+}
+
 test_a_citation_names_a_step_whole_never_part_of_one() {
   steps_graph
   jq '.experience_steps = ["Pay"] | .tickets["1"].steps = ["Checkout: Payment"]' "$GRAPH" >"$GRAPH.t" && mv "$GRAPH.t" "$GRAPH"
@@ -506,6 +546,13 @@ test_to_plan_skill_has_frontmatter_and_cites_the_shared_files() {
 test_to_plan_skill_shows_tickets_as_tables_and_never_in_lists() {
   ! grep -n -E '^[[:space:]]*([0-9]+\.|[-*])[[:space:]]+#[0-9]' "$SKILL" || fail "a ticket list that is not a table"
   assert_contains "$(cat "$SKILL")" "| Ticket |"
+}
+
+test_to_plan_skill_adds_the_screenshot_line_where_the_criteria_are() {
+  local para=; para=$(grep -F '**Journey-step tickets with no built-screenshot criterion.**' "$SKILL")
+  assert_contains "$para" "triage comment"
+  assert_contains "$para" "not the body"
+  assert_contains "$para" "already in"
 }
 
 test_to_plan_skill_uses_glossary_words() {
