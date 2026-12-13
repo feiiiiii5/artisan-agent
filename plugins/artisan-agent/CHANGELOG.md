@@ -2,6 +2,17 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.24.0 (2026-12-13)
+
+Run levers, a release script and suite fixes, from run p867-1212 (wound down early; its blocking fixes shipped as 0.23.1).
+
+- **Run levers:** `wave.sh relaunch` stops the orchestrator between merges and relaunches it on the loaded plugin, with no restart counted (#910).
+- **Gates:** an attempts gate whose verdict was wrong offers rewrite and rejudge of the same commit, with no attempt used (#906).
+- **Verifier:** on a CI merge gate, every check the suite joins is left to the gate, and the verifier agrees with the worker about it (#884).
+- **Worker suite:** a suite stopped at its time limit exits with the clone timer's own code, so it is never read as red, however slow the clone or the clock (#880, #914).
+- **Chats:** `chats.sh sweep` reads a plan's body tickets as well as its sub-issues (#867).
+- **This repo:** `scripts/release.sh` tags and publishes the version in `plugin.json` from its changelog entry, recorded as `end_gate.release_command` (#890).
+
 ## 0.23.1 (2026-12-13)
 
 Fixes for the verifier and the guard tests, built outside run p867-1212 after they blocked it.
