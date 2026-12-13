@@ -72,6 +72,8 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/state-lib.sh
 . "$SCRIPT_DIR/lib/state-lib.sh"
+# shellcheck source=lib/config-lib.sh
+. "$SCRIPT_DIR/lib/config-lib.sh"   # run_override (lever.sh set)
 # shellcheck source=lib/stream-lib.sh
 . "$SCRIPT_DIR/lib/stream-lib.sh"
 state_require_jq
@@ -206,6 +208,29 @@ lost_with_orchestrator() {
   case "$cls" in "failed vanished"*|"failed crashed"*) return 0 ;; *) return 1 ;; esac
 }
 
+# A request of lever.sh hold, release, set or files (#912). A refused one
+# changes nothing and is logged; either way its event names the request.
+LEVER_JQ='
+  def lever_apply($q; $writer; $now):
+    . as $s
+    | ({by: $q.by, request: $q.id} + (if ($q.why // "") == "" then {} else {why: $q.why} end)) as $ev
+    | def refused($why): $s | event({event: "lever-refused", lever: $q.kind, why: $why, request: $q.id}
+        + (if $q.ticket then {ticket: $q.ticket} else {} end); $now);
+      if $q.kind == "set" then
+        try (.plan |= run_override($q.key; $q.value | parse_value)
+             | event({event: "override-set", key: $q.key, value: $q.value} + $ev; $now))
+        catch refused(.)
+      elif .tickets[$q.ticket] == null or (.plan.scope | map(tostring) | index($q.ticket)) == null then
+        refused("#\($q.ticket): it is not in the approved scope")
+      elif $q.kind == "hold" then
+        .tickets[$q.ticket].held = {why: ($q.why // ""), by: $q.by, at: $now}
+        | event({event: "held", ticket: $q.ticket} + $ev; $now)
+      elif $q.kind == "release" then
+        del(.tickets[$q.ticket].held) | event({event: "released", ticket: $q.ticket} + $ev; $now)
+      else set_plan($q.ticket; "expected_files"; $q.files; $ev + {writer: $writer}; $now)
+      end;
+'
+
 sweep() {
   local file= tmp= now= tickets= t= status= pid= attempt= deadline= result= exit_record= session_cost=
   file=$(state_file "$RUN_DIR")
@@ -223,9 +248,20 @@ sweep() {
   # Work the Artisan approved while a wave held the lock (lever.sh add and
   # urgent leave a request in levers/): it joins the run now.
   local req=
-  for req in "$RUN_DIR"/levers/*.json; do
+  # The req- files (hold, release, set, files) come last, after the tickets
+  # they may name have joined.
+  for req in "$RUN_DIR"/levers/[!r]*.json "$RUN_DIR"/levers/req-*.json; do
     [ -f "$req" ] || continue
     case "${req##*/}" in
+      req-*)
+        # Applied once: its event carries the request's id.
+        ! jq -e --slurpfile r "$req" 'any(.events[]; .request == $r[0].id)' "$tmp" >/dev/null || continue
+        step "$STATE_JQ_DEFS$CONFIG_JQ_DEFS$LEVER_JQ"'lever_apply($r[0]; $writer; $now)' \
+          --slurpfile r "$req" --argjson now "$now" --argjson writer "$(state_writer_pid)"
+        jq -r --slurpfile r "$req" '.events[] | select(.request == $r[0].id)
+          | "lever \($r[0].kind)\(if .ticket then " #\(.ticket)" else "" end): "
+            + (if .event == "lever-refused" then "refused: \(.why)" else "applied" end)' "$tmp"
+        continue ;;
       # A ruling (lever.sh decide), with the checks it was written under; one
       # that no longer passes them is said once (lever-refused).
       decide-*)

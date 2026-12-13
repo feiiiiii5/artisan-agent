@@ -321,13 +321,8 @@ set_plan_write() { # run_dir ticket-or-empty field value-json by. Caller holds t
   [ -z "$2" ] || require_in_scope "$1" "$2"
   [ "$3" != gates ] || refuse_dropping_held_gates "$1" "$4"
   state_apply "$1" "$STATE_JQ_DEFS"'
-    (if $t == "" then [$f] else ["tickets", $t, $f] end) as $path
-    | (.plan | getpath($path)) as $old
-    | if $old == $new then .
-      else .plan |= setpath($path; $new)
-        | event({event: "plan-set", field: $f}
-                + (if $t == "" then {} else {ticket: $t} end)
-                + {old: $old, new: $new, by: $by, writer: $writer}; $now) end' \
+    if (.plan | getpath(if $t == "" then [$f] else ["tickets", $t, $f] end)) == $new then .
+    else set_plan($t; $f; $new; {by: $by, writer: $writer}; $now) end' \
     --arg t "$2" --arg f "$3" --argjson new "$4" --arg by "$5" \
     --argjson writer "$(state_writer_pid)" --argjson now "$(state_now)"
 }

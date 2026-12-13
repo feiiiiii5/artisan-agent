@@ -1,6 +1,6 @@
 # Levers on a running run
 
-How the Artisan changes a run that is already going (#76): **steering** a worker, **deciding** a waiting decision, **adding work**, and **urgent** tickets. Script: `${CLAUDE_PLUGIN_ROOT}/scripts/lever.sh`, with `wave.sh dispatch` and `end-gate.sh urgent-*`. Tested in `tests/levers.test.sh` and `tests/main-checkout.test.sh`. Skills cite this file rather than copying it.
+How the Artisan changes a run that is already going (#76): **steering** a worker, **deciding** a waiting decision, **holding** a ticket, changing a **run number** or a ticket's **expected files**, **adding work**, and **urgent** tickets. Script: `${CLAUDE_PLUGIN_ROOT}/scripts/lever.sh`, with `wave.sh dispatch` and `end-gate.sh urgent-*`. Tested in `tests/levers.test.sh` and `tests/main-checkout.test.sh`. Skills cite this file rather than copying it.
 
 ## Steering
 
@@ -36,6 +36,21 @@ It refuses when the ruling is written, leaving no lever file:
   - Other kinds take any choice.
 
 The sweep checks again. A ruling that no longer passes (the decision was answered otherwise in between) changes nothing and logs one `lever-refused` event.
+
+## Holding, run numbers and expected files
+
+```bash
+lever.sh hold <run> <ticket> [--why W]
+lever.sh release <run> <ticket> [--why W]
+lever.sh set <run> <key> <value> [--why W]        # e.g. set <run> max_agents 3
+lever.sh files <run> <ticket> <path>... [--why W]
+```
+
+Each queues a request in `levers/req-<n>.json`, as `add` does. With no lock holder it applies at once; while an orchestrator holds the lock, that orchestrator's next sweep applies it. Every applied or refused request logs one event that names it.
+
+- **hold** keeps one ticket back: it is not dispatched or retried, and `wave-width.sh pick` prints `held #<t>: held by the Artisan: <why>`. A hold counts from the moment it is asked, before the sweep. A worker already in flight carries on. **release** lifts it. A run whose queued tickets are all held drains as for any other held queue.
+- **set** takes the keys and value checks of `state.sh override`. A bad key or value is refused at once, with nothing queued.
+- **files** replaces the ticket's expected files, as `state.sh set-plan <ticket> expected_files` does. A ticket outside the run is refused (exit 6), and the refusal is printed and logged as `lever-refused`.
 
 ## Adding work
 

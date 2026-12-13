@@ -808,6 +808,14 @@ STATE_JQ_DEFS='
   # allowance. $r is the approved request: ticket, model, estimate_usd, title?,
   # minutes?, expected_files?, escalation?, priority?, urgent?, by?. Idempotent.
   def r2: (. * 100 | round) / 100;
+  # A change to a running plan (#700): the gates, or one field of ticket $t.
+  # $ev says who asked and who wrote.
+  def set_plan($t; $f; $new; $ev; $at):
+    (if $t == "" then [$f] else ["tickets", $t, $f] end) as $path
+    | (.plan | getpath($path)) as $old
+    | .plan |= setpath($path; $new)
+    | event({event: "plan-set", field: $f} + (if $t == "" then {} else {ticket: $t} end)
+            + {old: $old, new: $new} + $ev; $at);
   def scope_add($r; $at):
     ($r.ticket | tostring) as $t
     | if (.plan.scope | map(tostring) | index($t)) != null then .

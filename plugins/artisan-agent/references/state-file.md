@@ -345,6 +345,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `pulled` and `provisional-shown`
 - `ruled` (`ticket`, `question`, `ruling`, `took_recommendation`, `needed_decision_chat`) once per ruling `questions.sh sync` reads
 - `block-added` (`ticket`, `question`, `status`) once, when `questions.sh sync` reads an `Add the block:` ruling on an open decision a finding raised
+- `held`, `released` (`ticket`), `override-set` (`key`, `value`): a `lever.sh hold`, `release` or `set` the sweep applied, each with `by`, `why` when given and `request` (the `levers/req-<n>` id); `lever.sh files` logs `plan-set` with the same. A refused one is `lever-refused` (`lever`, `why`, `request`, `ticket` when it names one). A held ticket carries `tickets.<t>.held` (`why`, `by`, `at`) until released.
 - `lever-refused` (`decision`, `choice`, `why`, `written_at`) once, when a sweep finds a ruling in `levers/` it can no longer apply (`lever.sh decide`, `references/run-levers.md`)
 - `rejected` (`ticket`, `question`, `pulled`, `follow_up?`)
 - and for slice gates `gate-opened` (`gate`, `issue`, `tickets`, `dependents`)
