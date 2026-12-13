@@ -50,6 +50,10 @@ test_open_runs_each_advisory_skill_over_the_integration_diff_into_a_numbered_sec
   assert_contains "$calls" "$(state_get .integration.base)...run/r1"
   assert_contains "$calls" "--max-budget-usd"
   assert_contains "$calls" "dontAsk"
+  # Trimmed (#975): no MCP server; slash commands and the Skill tool kept.
+  assert_contains "$calls" "--strict-mcp-config"
+  assert_contains "$calls" "Skill,Read,Grep,Glob"
+  case "$calls" in *--disable-slash-commands*|*--tools*) fail "the advisory skill lost what it needs" ;; esac
 }
 
 test_an_advisory_skill_that_fails_or_overruns_is_named_and_the_gate_still_opens() {

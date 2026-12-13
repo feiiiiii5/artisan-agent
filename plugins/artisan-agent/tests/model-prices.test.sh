@@ -15,6 +15,7 @@ stub_claude() {
 #!/bin/bash
 out=$(printf '%s' "$*" | sed -n 's/.*Write your answer to: \([^ ]*published.json\).*/\1/p' | head -1)
 printf '%s' "$*" >"$(dirname "$out")/prompt-seen"
+printf '[%s]\n' "$@" >"$(dirname "$out")/args"
 [ -z "${PUBLISHED_JSON:-}" ] || printf '%s' "$PUBLISHED_JSON" >"$out"
 echo '{"result":"done"}'
 S
@@ -50,6 +51,15 @@ test_the_brief_and_recorded_file_reach_the_agent() {
   bash "$MP" fetch "$TEST_TMPDIR/w"
   assert_contains "$(cat "$TEST_TMPDIR/w/prompt-seen")" "Model prices check"
   assert_contains "$(cat "$TEST_TMPDIR/w/prompt-seen")" "$ARTISAN_PRICES_FILE"
+}
+
+test_the_price_agent_loads_no_mcp_server_and_keeps_its_web_tool() {
+  setup_prices; stub_claude
+  bash "$MP" fetch "$TEST_TMPDIR/w" 2>/dev/null || true
+  local args=; args=$(cat "$TEST_TMPDIR/w/args")
+  assert_contains "$args" "[--strict-mcp-config]"
+  assert_contains "$args" "WebFetch(domain:"
+  case "$args" in *"[--tools]"*) fail "built-in tools restricted" ;; esac
 }
 
 test_apply_updates_rates_and_date_keeps_dropped_models() {

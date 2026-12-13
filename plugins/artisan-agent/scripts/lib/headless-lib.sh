@@ -23,6 +23,17 @@ headless_args() {
   HEADLESS_ARGS=(--permission-mode "$HEADLESS_PERMISSION_MODE" --allowedTools "$1")
 }
 
+# headless_trimmed_args tools: headless_args plus the trim every capped helper
+# step takes (#975): --strict-mcp-config, so the session loads no MCP server
+# (none of these steps passes --mcp-config). The orchestrator, workers and
+# verifier don't use it: they work in the project, whose servers they may need.
+# Prompt caching and slash commands are the caller's to trim: caching pays off
+# in a session of several turns, and a step that runs a skill needs both.
+headless_trimmed_args() {
+  headless_args "$1"
+  HEADLESS_ARGS+=(--strict-mcp-config)
+}
+
 # headless_denials session-json: prints, one per line, the tools the session
 # was denied (its final result event's permission_denials). Nothing when it
 # was denied none or the file is not JSON. Needs jq.
