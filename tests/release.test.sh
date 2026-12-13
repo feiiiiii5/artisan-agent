@@ -32,7 +32,11 @@ case "$1 $2" in
     while [ $# -gt 1 ]; do
       [ "$1" != --notes-file ] || cat "$2" >"$TEST_TMPDIR/notes"
       shift
-    done ;;
+    done
+    [ ! -e "$TEST_TMPDIR/gh-response-lost" ] || exit 1 ;;
+  "release view")
+    [ ! -e "$TEST_TMPDIR/gh-view-down" ] || { echo "HTTP 502" >&2; exit 1; }
+    [ -e "$TEST_TMPDIR/release-args" ] || { echo "release not found" >&2; exit 1; } ;;
   *) exit 1 ;;
 esac
 GH
@@ -99,6 +103,9 @@ test_it_refuses_when_the_tag_exists_only_locally() {
 test_it_refuses_a_version_with_no_changelog_entry() {
   fixture
   sed -i.bak 's/1\.2\.0/1.2/' plugins/artisan-agent/.claude-plugin/plugin.json
+  rm plugins/artisan-agent/.claude-plugin/plugin.json.bak
+  g commit -am 'version 1.2'
+  g push origin HEAD:main
   refused "no entry for 1.2"
   assert_eq "" "$(remote_tag v1.2)"
 }
@@ -117,5 +124,26 @@ test_a_release_gh_refuses_leaves_no_tag_so_it_can_be_run_again() {
   assert_eq "" "$(remote_tag v1.2.0)"
   rm "$TEST_TMPDIR/gh-fails"
   bash "$RELEASE"
+  assert_eq "$(git rev-parse HEAD)" "$(remote_tag v1.2.0)"
+}
+
+test_it_refuses_an_edit_the_tagged_commit_would_not_hold() {
+  fixture
+  echo "- **B:** not merged." >>plugins/artisan-agent/CHANGELOG.md
+  refused "uncommitted"
+}
+
+test_a_release_that_was_published_though_gh_failed_keeps_its_tag_and_updates() {
+  fixture
+  touch "$TEST_TMPDIR/gh-response-lost"
+  bash "$RELEASE"
+  assert_eq "$(git rev-parse HEAD)" "$(remote_tag v1.2.0)"
+  [ -e "$TEST_TMPDIR/claude-calls" ] || fail "the plugin was not updated"
+}
+
+test_the_tag_stays_when_gh_cannot_say_whether_the_release_exists() {
+  fixture
+  touch "$TEST_TMPDIR/gh-fails" "$TEST_TMPDIR/gh-view-down"
+  assert_status 1 bash "$RELEASE"
   assert_eq "$(git rev-parse HEAD)" "$(remote_tag v1.2.0)"
 }

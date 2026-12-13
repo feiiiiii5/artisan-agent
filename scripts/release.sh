@@ -7,8 +7,9 @@
 # Tags v<version> (plugin.json's version), publishes the GitHub release with
 # that version's CHANGELOG.md entry as its notes, then updates the installed
 # plugin at user scope and at project scope in the main checkout. It refuses,
-# publishing nothing, when HEAD is not origin's default branch, the tag exists
-# or the changelog has no entry. The version bump and the entry are merged
+# publishing nothing, when HEAD is not origin's default branch, the tag exists,
+# the changelog has no entry, or either file has
+# uncommitted edits. The version bump and the entry are merged
 # before it runs.
 set -euo pipefail
 
@@ -19,6 +20,10 @@ die() { echo "release.sh: $*" >&2; exit 1; }
 # The first worktree listed is the main checkout. Read before the cd below.
 main_checkout=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
 cd "$(git rev-parse --show-toplevel)"
+
+# What is published is read from the files, so they must be the tagged commit's.
+git diff --quiet HEAD -- plugins/artisan-agent/.claude-plugin/plugin.json plugins/artisan-agent/CHANGELOG.md \
+  || die "plugin.json or CHANGELOG.md has uncommitted edits"
 
 version=$(jq -r '.version // empty' plugins/artisan-agent/.claude-plugin/plugin.json)
 [ -n "$version" ] || die "plugin.json has no version"
@@ -44,12 +49,19 @@ notes=$(V="$version" awk '
 git tag "$tag" "$head"
 git push -q origin "refs/tags/$tag" || { git tag -d "$tag" >/dev/null; die "could not push $tag"; }
 if ! gh release create "$tag" --verify-tag --title "$version" --notes-file - <<<"$notes"; then
-  # Take the tag back, so this can be run again; never from under a release.
-  if ! gh release view "$tag" >/dev/null 2>&1; then
-    git push -q origin ":refs/tags/$tag" || echo "release.sh: remove the tag $tag from origin by hand" >&2
-    git tag -d "$tag" >/dev/null
+  # gh can fail after publishing. Take the tag back, so this can be run again,
+  # only when gh says there is no release.
+  if view=$(gh release view "$tag" 2>&1); then
+    echo "release.sh: gh reported a failure, but the release $tag exists" >&2
+  else
+    case "$view" in
+      *"release not found"*)
+        git push -q origin ":refs/tags/$tag" || echo "release.sh: remove the tag $tag from origin by hand" >&2
+        git tag -d "$tag" >/dev/null
+        die "could not create the release $tag" ;;
+      *) die "could not create the release $tag, nor tell whether it exists; the tag is kept: $view" ;;
+    esac
   fi
-  die "could not create the release $tag"
 fi
 echo "Released $tag."
 
