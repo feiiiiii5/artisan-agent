@@ -1054,3 +1054,17 @@ test_ws_ci_a_ci_only_check_gets_the_full_suite_not_the_floor() {
   assert_eq "none true null" "$(dispatched_tests) $(jq -r '"\(.ci_run.full) \(.ci_run.selection)"' <<<"$OUT")"
   assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "CI-only"
 }
+
+# #872: the run's seconds are read from the monotonic clock, so a wall clock
+# stepping back while the suite runs changes nothing.
+test_ws_the_suites_seconds_survive_the_clock_stepping_back() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  echo "100.00 0.00" >"$TEST_TMPDIR/uptime"
+  fake_clock
+  printf '#!/bin/sh\necho "107.00 0.00" >"%s/uptime"\n"$FAKE_CLOCK_STEP_BACK"\necho "10 passed, 0 failed"\n' \
+    "$TEST_TMPDIR" >"$W/suite.sh"
+  git -C "$W" commit -q -am "a suite that moves the clocks"
+  ARTISAN_UPTIME_FILE="$TEST_TMPDIR/uptime" ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq 7 "$(jq -r .seconds <<<"$OUT")" "$OUT"
+}
