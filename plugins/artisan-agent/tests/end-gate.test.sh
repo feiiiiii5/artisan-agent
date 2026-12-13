@@ -1528,3 +1528,24 @@ test_suite_on_ci_a_red_run_after_selection_merges_is_split_only_when_the_tip_fai
   assert_status 7 "$E" suite "$RUN_DIR"
   assert_eq "2 end" "$(state_get '.misses[0] | "\(.ticket) \(.caught_at)"')"
 }
+
+# A red run's split resets the integration worktree, so changes there stop it.
+test_suite_on_ci_refuses_a_dirty_integration_worktree() {
+  ci_suite_ready
+  echo dirty >"$TEST_TMPDIR/project-wt/run-r1/untracked.txt"
+  assert_status 1 "$E" suite "$RUN_DIR"
+  assert_eq null "$(state_get '.end_gate.suite')"
+  assert_eq 0 "$(ci_dispatches)"
+}
+
+# Several recorded checks join into one suite command, one of them CI-only:
+# the CI run stands for all of them, and none runs here.
+test_suite_on_ci_runs_no_joined_or_ci_only_check_here() {
+  ci_suite_ready
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = $c' \
+    --arg c "touch '$TEST_TMPDIR/suite-ran-here' && touch '$TEST_TMPDIR/ci-only-ran-here'"
+  "$E" suite "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "true 9001" "$(state_get '.end_gate.suite | "\(.passed) \(.run_id)"')"
+  ran_here && fail "a joined check ran here"
+  [ ! -e "$TEST_TMPDIR/ci-only-ran-here" ] || fail "the CI-only check ran here"
+}

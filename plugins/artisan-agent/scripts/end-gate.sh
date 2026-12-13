@@ -506,10 +506,11 @@ suite_run() {
   [ -n "$tip" ] || die "no integration branch tip to run the suite on"
   if [ "$(suite_state)" = green ]; then echo "the full suite is already green on ${tip:0:7}"; return 0; fi
   ib=$(integration_branch)
-  if [ -n "$(ci_setting workflow)" ]; then suite_on_ci "$tip" "$suite" "$ib"; return $?; fi
+  # Also on CI: a red run's split resets this worktree.
   wt=$(integration_worktree)
-  priority_init || exit 1
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "the integration worktree $wt has uncommitted changes"
+  if [ -n "$(ci_setting workflow)" ]; then suite_on_ci "$tip" "$suite" "$ib"; return $?; fi
+  priority_init || exit 1
   integration_at "$wt" "$tip"
   mkdir -p "$RUN_DIR/merges"
   log="$RUN_DIR/merges/end-suite-${tip:0:7}.log"
