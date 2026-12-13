@@ -271,6 +271,88 @@ test_an_addition_made_while_a_wave_holds_the_lock_joins_at_the_orchestrators_swe
   assert_eq 1.13 "$(state_get '.plan.budget_usd')" "a second sweep adds nothing"
 }
 
+# ----------------------------------------------------------------- decide
+
+# Ticket 1 blocked with a waiting exception decision (id 1).
+block_ticket_1() {
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"] |= (.status = "blocked" | .attempts = 1 | .blocked_reason = "the worker vanished")'
+  queue_decision '{"kind": "exception", "ticket": "1", "question": "Retry with notes or drop?"}'
+}
+
+queue_decision() {
+  printf '%s\n' "$1" >"$TEST_TMPDIR/decision.json"
+  "$SCRIPTS/state.sh" decision "$RUN_DIR" "$TEST_TMPDIR/decision.json"
+}
+
+# Hands the lock from the chat to a live "orchestrator"; sets ORCH.
+orchestrator_takes_the_lock() {
+  ORCH=$(start_worker)
+  "$SCRIPTS/state.sh" unlock "$RUN_DIR"
+  "$SCRIPTS/state.sh" lock "$RUN_DIR" "$ORCH"
+}
+
+orch_sweep() { ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard; }
+
+test_a_decision_made_while_a_wave_holds_the_lock_is_applied_at_the_orchestrators_sweep() {
+  setup_levers
+  block_ticket_1
+  orchestrator_takes_the_lock
+  ( unset ARTISAN_WRITER_PID; "$L" decide "$RUN_DIR" 1 retry --note "Commit after each file" >"$TEST_TMPDIR/out" )
+  assert_contains "$(cat "$TEST_TMPDIR/out")" "orchestrator holds the state lock"
+  [ -f "$RUN_DIR/levers/decide-1.json" ] || fail "no lever file"
+  assert_eq waiting "$(state_get '.decisions[0].status')"
+  orch_sweep
+  assert_eq decided "$(state_get '.decisions[0].status')"
+  assert_eq Artisan "$(state_get '.decisions[0].by')"
+  assert_eq Artisan "$(state_get '[.events[] | select(.event == "decided")] | first | .by')"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq "Commit after each file" "$(state_get '.tickets["1"].steering[0].note')"
+  assert_eq 1 "$(state_get '.tickets["1"].extra_attempts')"
+  assert_eq '["1"]' "$(jq -c '.plan.scope' "$RUN_DIR/state.json")" "a decide request adds no work"
+  orch_sweep
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "decided")] | length')" "a second sweep applies nothing"
+  assert_eq 1 "$(state_get '.tickets["1"].extra_attempts')"
+}
+
+test_a_decision_with_no_lock_holder_is_applied_at_once() {
+  setup_levers
+  block_ticket_1
+  "$L" decide "$RUN_DIR" 1 retry --note "Commit after each file" --by Andrew >/dev/null
+  assert_eq decided "$(state_get '.decisions[0].status')"
+  assert_eq Andrew "$(state_get '.decisions[0].by')"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  [ ! -e "$RUN_DIR/levers/decide-1.json" ] || fail "a lever file was left"
+}
+
+test_a_decision_that_is_not_waiting_or_a_choice_wrong_for_its_kind_is_refused_with_no_lever_file() {
+  setup_levers
+  block_ticket_1
+  queue_decision '{"kind": "orchestrator-exit", "wave": 1, "tickets": [], "question": "resume, retry or halt?"}'
+  queue_decision '{"kind": "usage", "question": "resume, raise or stop?"}'
+  orchestrator_takes_the_lock
+  unset ARTISAN_WRITER_PID
+  assert_status 6 "$L" decide "$RUN_DIR" 9 retry --note x
+  assert_status 2 "$L" decide "$RUN_DIR" 1 drop
+  assert_status 2 "$L" decide "$RUN_DIR" 1 retry
+  assert_status 2 "$L" decide "$RUN_DIR" 2 merge
+  assert_status 6 "$L" decide "$RUN_DIR" 3 resume
+  assert_status 2 "$L" decide "$RUN_DIR" 2 halt --reach nowhere
+  [ -z "$(ls "$RUN_DIR/levers" 2>/dev/null)" ] || fail "a refused decision left a lever file"
+}
+
+test_a_decision_answered_before_the_sweep_leaves_the_queued_request_unapplied_and_says_so_once() {
+  setup_levers
+  block_ticket_1
+  orchestrator_takes_the_lock
+  ( unset ARTISAN_WRITER_PID; "$L" decide "$RUN_DIR" 1 retry --note x >/dev/null )
+  ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 drop
+  orch_sweep
+  orch_sweep
+  assert_eq drop "$(state_get '.decisions[0].choice')"
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "lever-refused")] | length')"
+}
+
 # ------------------------------------------------------------------ urgent
 
 test_an_urgent_ticket_dispatches_at_once_on_an_extra_slot_from_main() {

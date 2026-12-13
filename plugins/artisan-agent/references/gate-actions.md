@@ -135,7 +135,7 @@ state.sh decide <run-dir> <decision-id> <choice> [--by NAME] [--job N] [--why W]
   [--confidence firm|provisional] [--redirect self|notes]
 ```
 
-It merges the decision record into the decision (`status: decided`, `decided_at`), logs `decided` (`decision`, `kind`, `choice`, `by`), and refuses (6) a decision that is not waiting. A reach of `area` needs `--area`. The gate actions above decide their gate's decision the same way, in the same write as the rest of the action.
+It merges the decision record into the decision (`status: decided`, `decided_at`), logs `decided` (`decision`, `kind`, `choice`, `by`), and refuses (6) a decision that is not waiting. A reach of `area` needs `--area`. `retry` on the exception decision of a blocked ticket needs `--note` (2) and queues the ticket with the note as steering and one more attempt (#920), unless the decision has an exception gate, which `gate-action.sh retry` answers. While an orchestrator holds the lock, use `lever.sh decide` (`references/run-levers.md`, "Deciding"). The gate actions above decide their gate's decision the same way, in the same write as the rest of the action.
 
 ## Lock
 

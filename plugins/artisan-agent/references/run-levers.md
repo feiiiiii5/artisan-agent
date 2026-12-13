@@ -1,6 +1,6 @@
 # Levers on a running run
 
-How the Artisan changes a run that is already going (#76): **steering** a worker, **adding work**, and **urgent** tickets. Script: `${CLAUDE_PLUGIN_ROOT}/scripts/lever.sh`, with `wave.sh dispatch` and `end-gate.sh urgent-*`. Tested in `tests/levers.test.sh` and `tests/main-checkout.test.sh`. Skills cite this file rather than copying it.
+How the Artisan changes a run that is already going (#76): **steering** a worker, **deciding** a waiting decision, **adding work**, and **urgent** tickets. Script: `${CLAUDE_PLUGIN_ROOT}/scripts/lever.sh`, with `wave.sh dispatch` and `end-gate.sh urgent-*`. Tested in `tests/levers.test.sh` and `tests/main-checkout.test.sh`. Skills cite this file rather than copying it.
 
 ## Steering
 
@@ -13,6 +13,23 @@ lever.sh steer <run> <ticket> --note "what to do differently"
 It stops the ticket's worker, commits what it had not committed to its branch as WIP, and puts the ticket back to `queued` with the notes kept in `tickets.<t>.steering`. The next `wave.sh dispatch` is a fresh worker on the same branch with the notes in its prompt. **It is steering, not a failed attempt:** `failures` does not grow, the event is `steered`, and the ticket keeps its attempts under `attempts_per_ticket`.
 
 While a wave's orchestrator holds the state lock, the chat can't write the state file. `steer` leaves `steering/<ticket>.<attempt>.json`, stops the worker, and the orchestrator's next sweep (`sweep.sh`) records the steering from that file instead of a failed attempt.
+
+## Deciding
+
+A waiting decision is answered with `lever.sh decide`, whether or not a wave's orchestrator holds the state lock (#920):
+
+```bash
+lever.sh decide <run> <decision-id> <choice> [--note TEXT] [--by NAME] [--why W]   # state.sh decide's options
+```
+
+With no lock holder it applies at once through `state.sh decide`. While an orchestrator holds the lock it writes `levers/decide-<id>.json` and exits 0, and the orchestrator's next sweep applies it, by the Artisan's name (`--by` changes it). `retry` on the exception decision of a blocked ticket needs `--note`: the ticket goes back to `queued` with the note as steering and one more attempt, for a fresh worker.
+
+It refuses when the ruling is written, leaving no lever file:
+
+- 6: the decision is not waiting; it has an open or deferred exception gate (answer that with `gate-action.sh`); the ticket of an exception decision is not blocked; or another command answers its kind (`review-gate`, `risk-gate`, `end-gate`, `usage`, `overrun`, `ci`, `question`, `defer-question`).
+- 2: the choice is not one for its kind (`exception`: `retry`, its other answers need the exception gate; a `guardrail-base` exception: `merge`, `keep-base`, `halt`; `orchestrator-exit`: `resume`, `retry`, `halt`; `end-gate-setup`: `retry`, `bypass`; `base-red`: `retry`; other kinds take any choice), or a retry has no `--note`.
+
+The sweep checks again. A ruling that no longer passes (the decision was answered otherwise, or a gate opened on it in between) changes nothing and logs one `lever-refused` event.
 
 ## Adding work
 

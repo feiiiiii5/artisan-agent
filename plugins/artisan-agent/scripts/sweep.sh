@@ -23,7 +23,7 @@
 # Two requests are read from files the chat leaves while a wave holds the
 # lock (scripts/lever.sh): an attempt the Artisan stopped
 # (steering/<ticket>.<attempt>.json) is steering, not a failed attempt, and
-# work they approved (levers/*.json) joins the run.
+# work they approved and their rulings (levers/*.json) join the run.
 # A failed attempt sends the ticket back to queued, or, once it has used the
 # run's attempts per ticket, to blocked with an exception decision queued for
 # the Artisan. New lines in results/findings/<ticket>.jsonl join the findings
@@ -225,6 +225,21 @@ sweep() {
   local req=
   for req in "$RUN_DIR"/levers/*.json; do
     [ -f "$req" ] || continue
+    case "${req##*/}" in
+      # A ruling (lever.sh decide), with the checks it was written under; one
+      # that no longer passes them is said once (lever-refused).
+      decide-*) step "$STATE_JQ_DEFS"'
+        $r[0] as $q
+        | [decide_refusal($q.decision; $q.record)] as $no
+        | if $no == [] then apply_decision($q.decision; $q.record; $now)
+          elif any(.decisions[]; .id == $q.decision and .status == "decided" and .choice == $q.record.choice
+                   and .by == $q.record.by) then .
+          elif any(.events[]; .event == "lever-refused" and .decision == $q.decision and .written_at == $q.at) then .
+          else event({event: "lever-refused", decision: $q.decision, choice: $q.record.choice,
+                      why: $no[0].why, written_at: $q.at}; $now) end' \
+        --slurpfile r "$req" --argjson now "$now"
+        continue ;;
+    esac
     step "$STATE_JQ_DEFS"'scope_add($r[0]; $now)' --slurpfile r "$req" --argjson now "$now"
   done
 

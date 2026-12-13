@@ -448,6 +448,33 @@ state_usage() {
   exit 2
 }
 
+# state_decision_record choice [options]: sets DECISION_RECORD to the decision
+# record (references/decision-record.md) of state.sh decide's arguments. The
+# caller defines usage.
+state_decision_record() {
+  local choice="$1"
+  shift
+  DECISION_RECORD=$(jq -n --arg c "$choice" '{choice: $c, by: "Artisan"}')
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || usage
+    case "$1:$2" in
+      --by:?*) DECISION_RECORD=$(jq -c --arg v "$2" '.by = $v' <<<"$DECISION_RECORD") ;;
+      --job:?*) DECISION_RECORD=$(jq -c --arg v "$2" '.job = ($v | tonumber? // $v)' <<<"$DECISION_RECORD") ;;
+      --why:?*) DECISION_RECORD=$(jq -c --arg v "$2" '.why = $v' <<<"$DECISION_RECORD") ;;
+      --level:team | --level:product | --level:individual) DECISION_RECORD=$(jq -c --arg v "$2" '.guardrail_level = $v' <<<"$DECISION_RECORD") ;;
+      --reach:ticket | --reach:area | --reach:everywhere) DECISION_RECORD=$(jq -c --arg v "$2" '.reach = $v' <<<"$DECISION_RECORD") ;;
+      --area:?*) DECISION_RECORD=$(jq -c --arg v "$2" '.area = $v' <<<"$DECISION_RECORD") ;;
+      --confidence:firm | --confidence:provisional) DECISION_RECORD=$(jq -c --arg v "$2" '.confidence = $v' <<<"$DECISION_RECORD") ;;
+      --redirect:self | --redirect:notes) DECISION_RECORD=$(jq -c --arg v "$2" '.redirect = $v' <<<"$DECISION_RECORD") ;;
+      --note:?*) DECISION_RECORD=$(jq -c --arg v "$2" '.note = $v' <<<"$DECISION_RECORD") ;;
+      *) usage ;;
+    esac
+    shift 2
+  done
+  [ "$(jq -r '.reach // ""' <<<"$DECISION_RECORD")" != area ] || [ "$(jq -r '.area // ""' <<<"$DECISION_RECORD")" != "" ] \
+    || state_die 2 "${0##*/}: a reach of area needs --area NAME"
+}
+
 # jq definitions shared by every writer, so a ticket's shape and the merge
 # event live in one place. Prepend to a filter: "$STATE_JQ_DEFS | ...".
 #   new_ticket(t): a queued ticket entry; reads .plan.tickets for its branch
@@ -699,6 +726,63 @@ STATE_JQ_DEFS='
       .requeues = ((.requeues // []) + [{attempt: .attempts, reason: $cause, at: $at}])
       | .pid = null | .status = "queued")
     | event({event: "requeued", ticket: $t, attempt: .tickets[$t].attempts, reason: $cause}; $at);
+  # The exception gate open or deferred on decision id, or null.
+  def decision_gate($id):
+    [(.exception_gates // [])[] | select(.decision == $id and (.status == "open" or .status == "deferred"))] | first;
+  # An exception decision about a ticket: guardrail-base asks about main.
+  def ticket_exception: .kind == "exception" and .reason != "guardrail-base" and .ticket != null;
+  # The checks lever.sh decide makes on a ruling $d for decision $id, when it
+  # is written and again when a sweep applies it: {code, why} (6 refused, 2 a
+  # wrong choice), or nothing when the ruling can be applied.
+  def decide_refusal($id; $d):
+    . as $s
+    | ([.decisions[] | select(.id == $id)] | first) as $dec
+    | if $dec == null or $dec.status != "waiting" then
+        {code: 6, why: "decision \($id) is not waiting (\($dec.status // "no such decision"))"}
+      else
+        ({"review-gate": "gate-action.sh", "risk-gate": "gate-action.sh", "end-gate": "end-gate.sh",
+          usage: "budget.sh", overrun: "budget.sh", ci: "wave.sh unpark-ci",
+          question: "the Decision chat", "defer-question": "the Decision chat"}[$dec.kind // ""]) as $other
+        | (if $dec.reason == "guardrail-base" then ["merge", "keep-base", "halt"]
+           else {"orchestrator-exit": ["resume", "retry", "halt"], "end-gate-setup": ["retry", "bypass"],
+                 "base-red": ["retry"], exception: ["retry"]}[$dec.kind // ""] end) as $choices
+        | if $other != null then
+            {code: 6, why: "decision \($id) is a \($dec.kind) decision, answered with \($other)"}
+          elif $choices != null and ($choices | index($d.choice)) == null then
+            {code: 2, why: "\($d.choice) is not a choice for decision \($id): \($choices | join(" or "))\(if $dec | ticket_exception then " (answer the others on its exception gate, gate-action.sh)" else "" end)"}
+          elif ($s | decision_gate($id)) != null then
+            {code: 6, why: "decision \($id) has exception gate #\($s | decision_gate($id) | .issue): answer it with gate-action.sh"}
+          elif ($dec | ticket_exception) and $s.tickets[$dec.ticket].status != "blocked" then
+            {code: 6, why: "#\($dec.ticket) is \($s.tickets[$dec.ticket].status // "not in the run"), not blocked: there is nothing to retry"}
+          elif $d.choice == "retry" and (($dec | ticket_exception) or $dec.kind == "base-red") and ($d.note // "") == "" then
+            {code: 2, why: "retrying decision \($id) needs --note TEXT, the steering note for the new worker"}
+          else empty end
+      end;
+  # Waiting decision id answered with ruling $d, and what the ruling does:
+  # retry on a base-red park (#457) sends its tickets, still returned, back to
+  # queued with the note, like steering (no attempt used), and clears the park;
+  # retry on the exception decision of a blocked ticket (#920) queues it for a
+  # fresh worker with the note and one more attempt, as retry on its gate does.
+  def apply_decision($id; $d; $at):
+    . as $s0
+    | ([.decisions[] | select(.id == $id and .status == "waiting")] | first) as $dec
+    | if $dec == null then . else
+        decide($id; $d; $at)
+        | event({event: "decided", decision: $id, kind: $dec.kind, choice: $d.choice, by: $d.by}; $at)
+        | if $d.choice != "retry" then .
+          elif $dec.kind == "base-red" and $s0.base_park != null then
+            reduce ($s0.base_park | (.tickets // [.ticket])[] | select(. as $t | $s0.tickets[$t].status == "returned")) as $t (.;
+              steered($t; $d.note; $at))
+            | .base_park = null
+          elif ($dec | ticket_exception) and ($d.note // "") != "" and $s0.tickets[$dec.ticket].status == "blocked"
+               and ($s0 | decision_gate($id)) == null then
+            steered($dec.ticket; $d.note; $at)
+            | .tickets[$dec.ticket] |= (del(.blocked_reason)
+                | .extra_attempts = ((.extra_attempts // 0) + 1)
+                | if .unmeetable then .unmeetable.status = "answered" else . end
+                | if .environment then .environment.status = "answered" else . end)
+          else . end
+      end;
   # Work added to a running run (#76): the ticket joins the scope with its
   # estimate, and the run budget grows by the estimate plus the overrun
   # allowance. $r is the approved request: ticket, model, estimate_usd, title?,

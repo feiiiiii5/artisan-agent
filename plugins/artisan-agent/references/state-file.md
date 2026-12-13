@@ -343,6 +343,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `pulled` and `provisional-shown`
 - `ruled` (`ticket`, `question`, `ruling`, `took_recommendation`, `needed_decision_chat`) once per ruling `questions.sh sync` reads
 - `block-added` (`ticket`, `question`, `status`) once, when `questions.sh sync` reads an `Add the block:` ruling on an open decision a finding raised
+- `lever-refused` (`decision`, `choice`, `why`, `written_at`) once, when a sweep finds a ruling in `levers/` it can no longer apply (`lever.sh decide`, `references/run-levers.md`)
 - `rejected` (`ticket`, `question`, `pulled`, `follow_up?`)
 - and for slice gates `gate-opened` (`gate`, `issue`, `tickets`, `dependents`)
 - `gate-decision` (`gate`, `card`, `by`, `outcome`, `redirect`, `areas`, `cards?`)
