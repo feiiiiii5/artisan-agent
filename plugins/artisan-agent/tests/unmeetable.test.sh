@@ -541,3 +541,27 @@ test_u_an_attempts_gate_whose_last_attempt_has_no_verdict_refuses_rewrite_and_dr
   assert_not_contains "$("$A" chat "$RUN_DIR")" "| rewrite |"
   assert_eq blocked "$(state_get '.tickets["1"].status')"
 }
+
+# An attempt that added no failure (retry anyway, a requeue) leaves fewer
+# failures than attempts allowed, so the last attempt's gate reads "blocked".
+test_u_a_gate_after_the_last_attempt_that_reads_blocked_offers_rewrite_too() {
+  open_attempts_gate
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.exception_gates[0].reason = "blocked"'
+  assert_contains "$("$A" chat "$RUN_DIR")" "| rewrite |"
+  "$A" rewrite "$RUN_DIR" "$GATE_ISSUE" --as "It says hi in hello.txt" >/dev/null
+  assert_eq returned "$(state_get '.tickets["1"].status')"
+}
+
+test_u_a_rejudge_that_fails_again_opens_the_attempts_gate_again_with_no_attempt_used() {
+  open_attempts_gate
+  "$A" rewrite "$RUN_DIR" "$GATE_ISSUE" --as "It says hello" >/dev/null
+  export VERIFIER_UNMET="It says hello"
+  reverify
+  assert_eq "fail 1/2 blocked: It says hello" "$JUDGE_OUT"
+  assert_eq 1 "$(state_get '.tickets["1"].attempts')"
+  "$A" sync "$RUN_DIR" >/dev/null
+  local num=""
+  num=$(state_get '.exception_gates[1].issue')
+  "$A" drop-criterion "$RUN_DIR" "$num" --why "Cannot be worded" >/dev/null
+  assert_eq returned "$(state_get '.tickets["1"].status')"
+}

@@ -82,7 +82,7 @@
 #       closes. On this gate retry ("retry anyway") takes --notes as
 #       optional. reslice, take and drop work here too.
 #       rewrite and drop-criterion also work on an attempts gate (reason
-#       "gave-up") whose last attempt's verdict has unmet criteria (#906),
+#       "gave-up" or "blocked") whose last attempt's verdict has unmet criteria (#906),
 #       when the verdict itself is wrong: C counts those, and the same commit
 #       is judged again, using no attempt. Refused (6) when the last attempt
 #       has no verdict with an unmet criterion (a crash, a timeout).
@@ -836,12 +836,18 @@ unmet_criteria() {
       else [] end'
 }
 
+# attempts_unmet <reason> <ticket>: unmet_criteria for a gate opened after the
+# last attempt, else []. Such a gate reads "gave-up", or "blocked" when an
+# attempt added no failure (retry anyway, a requeue).
+attempts_unmet() {
+  case "$1" in gave-up | blocked) unmet_criteria "$2" ;; *) echo '[]' ;; esac
+}
+
 # gate_criteria: the criteria the found gate lets the Artisan change.
 gate_criteria() {
   case "$(g '.reason // ""')" in
     unmeetable) g -c '[(.unmeetable // [])[] | .criterion]' ;;
-    gave-up) unmet_criteria "$(g .ticket)" ;;
-    *) echo '[]' ;;
+    *) attempts_unmet "$(g '.reason // ""')" "$(g .ticket)" ;;
   esac
 }
 
@@ -1118,7 +1124,7 @@ reason_of() { # ticket
 exception_body() { # gate-json
   local tbl="" unmet='[]'
   if [ "$(jq -r '.reason // ""' <<<"$1")" = unmeetable ]; then tbl=$(unmeetable_choices_table body); else tbl=$(exception_choices_table body); fi
-  [ "$(jq -r '.reason // ""' <<<"$1")" != gave-up ] || unmet=$(unmet_criteria "$(jq -r .ticket <<<"$1")")
+  unmet=$(attempts_unmet "$(jq -r '.reason // ""' <<<"$1")" "$(jq -r .ticket <<<"$1")")
   [ "$unmet" = '[]' ] || tbl=$tbl$'\n'$(criterion_choices_table body | tail -n +3)
   jq -r --slurpfile s "$FILE" --arg tbl "$tbl" --argjson unmet "$unmet" '
     . as $gt | $s[0] as $s | $gt.ticket as $t | $s.tickets[$t] as $k | $s.plan.tickets[$t] as $p
@@ -1348,13 +1354,13 @@ cmd_chat() {
     echo
     unmeetable_choices_table chat
   fi
-  local issue="" t="" unmet="" offered=""
-  while read -r issue t; do
+  local issue="" t="" reason="" unmet="" offered=""
+  while read -r issue t reason; do
     [ -n "$issue" ] || continue
-    unmet=$(unmet_criteria "$t")
+    unmet=$(attempts_unmet "$reason" "$t")
     [ "$unmet" != '[]' ] || continue
     offered+="#$issue: $(jq -r 'to_entries | map("\(.key + 1). \(.value)") | join("; ")' <<<"$unmet")"$'\n'
-  done < <(get '(.exception_gates // [])[] | select((.status == "open" or .status == "deferred") and .reason == "gave-up") | "\(.issue) \(.ticket)"')
+  done < <(get '(.exception_gates // [])[] | select((.status == "open" or .status == "deferred")) | "\(.issue) \(.ticket) \(.reason)"')
   if [ -n "$offered" ]; then
     echo
     echo "A gate whose last attempt left criteria unmet, when the verdict itself is wrong (gate-action.sh rewrite, drop-criterion):"

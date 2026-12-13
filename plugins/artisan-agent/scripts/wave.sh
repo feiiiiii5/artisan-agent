@@ -249,7 +249,7 @@
 #       the expected output): queues an exception decision, logs the event.
 #   wave.sh close <run-dir> <ticket>
 #       post the evidence contract on the ticket (evidence.sh comment), write
-#       the Artisan's criteria changes at an unmeetable gate onto its criteria
+#       the Artisan's criteria changes at an exception gate onto its criteria
 #       (rewritten, or struck through as dropped or moved: criteria.py mark,
 #       #220) and tick its met ones, where they live (the body, or the triage
 #       comment they are in: lib/criteria-lib.sh), close it, then delete on the
@@ -3333,7 +3333,7 @@ cmd_close() {
   gh issue comment "$t" -R "$repo" --body-file "$body" >/dev/null || die "could not comment on #$t"
   newbody="$RUN_DIR/merges/$t.body.md"
   get --arg t "$t" '.tickets[$t].evidence' >"$newbody.evidence.json"
-  # The Artisan's changes at an unmeetable-criterion gate (#186), each with
+  # The Artisan's changes at an exception gate (#186), each with
   # the gate's issue number (its criterion-changed event names the gate),
   # are written onto the criteria first (#220), so the rewritten ones tick.
   # The gate's answer wrote them already; this catches a ticket answered
