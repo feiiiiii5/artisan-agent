@@ -822,9 +822,11 @@ cmd_judge() {
   # A verifier stopped at its deadline (#933) that had already written a
   # verdict finding a criterion unmet judged the ticket: it counts. With none
   # unmet it is an error like any other, so a fresh verifier takes its place
-  # and no attempt is charged.
+  # and no attempt is charged. A built-screenshot criterion doesn't count: the
+  # judge sets it from what is stored, whatever the verifier said.
   if [ "$cls" = "failed deadline" ] \
-    && jq -e 'any(.acceptance[]?; .met == false)' "$verdict" >/dev/null 2>&1; then
+    && jq -e 'any(.acceptance[]?; .met == false
+      and ((.criterion // "") | test("built[- ]screenshot"; "i") | not))' "$verdict" >/dev/null 2>&1; then
     stopped=1
   fi
   case "${stopped:+completed}$cls" in
@@ -883,6 +885,10 @@ cmd_judge() {
   # A spot check that disagreed with the ledger (#547) is filed whatever
   # becomes of the verdict.
   file_spot_finding "$t" "$n" "$RUN_DIR/${ck_results%.json}.spot-mismatch"
+  if [ -n "$stopped" ] && [ "$ck_recorded" = true ]; then
+    cres=$(printf '%s' "$cres" | jq -c 'if .recorded == false
+      then .fallback = "the verifier was stopped at its deadline before it ran the recorded checks" else . end')
+  fi
   [ -n "$why" ] || cres=$(ci_only_results "$t" "$ck" "$cres")
   if [ -n "$why" ]; then
     remove_worktree "$wt"

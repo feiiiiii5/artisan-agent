@@ -416,11 +416,13 @@ cmd_build() {
   # Where a verifier may run the full suite (test selection in effect, or a
   # local merge gate), its deadline holds it too (#933).
   local -a vfull=()
-  if [ -n "$suite" ] && { [ "$gate" != ci ] \
+  local whole=""
+  whole=$(jq -r '.suite_command // empty' <<<"$out")   # the run's, as verify.sh reads it
+  if [ -n "$whole" ] && { [ "$gate" != ci ] \
       || [ "$(printf '%s' "$out" | jq -r '(.config.test_selection | tostring) != "off" and (.config.test_selection | tostring) != "false" and (.config.selected_tests_command // "" | tostring) != ""')" = true ]; }; then
     local vgate=""
     [ -z "$mins" ] || vgate=$(jq -r 'if .slowest then .slowest * 60 | ceil else empty end' <<<"$mins")
-    vfull=(--suite "$suite" ${vgate:+--suite-seconds "$vgate"})
+    vfull=(--suite "$whole" ${vgate:+--suite-seconds "$vgate"})
   fi
   vdl=$("$SCRIPT_DIR/verifier-deadline.sh" ${where[@]+"${where[@]}"} --history "$history" --criteria "$vcrit" \
     ${vleave:+--leave "$vleave"} ${vfull[@]+"${vfull[@]}"}) || exit 1

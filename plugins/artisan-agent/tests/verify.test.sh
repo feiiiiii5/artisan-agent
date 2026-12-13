@@ -958,6 +958,28 @@ test_v_a_joined_suites_duration_is_its_checks_summed_and_unknown_is_ten_minutes(
   assert_contains "$(jq -r .note <<<"$out")" "no recorded duration"
 }
 
+test_v_a_suite_holding_a_ci_only_check_is_added_in_full() {
+  local s="$TEST_TMPDIR/vd.md" h="$TEST_TMPDIR/vdruns" out= suite="( sh a.sh ) && ( sh ci.sh )"
+  printf '# Coding standards\n\n## Checks\n\n- `sh a.sh`: proven to fail on 2026-11-01, breaking: x\n- `sh ci.sh`: proven to fail on 2026-11-01, breaking: x (needs: ci)\n' >"$s"
+  vd_history "$h" r1 "sh a.sh" 100
+  vd_ledger "$h" r1 "$suite" 500
+  out=$(vd --file "$s" --history "$h" --criteria 1 --suite "$suite")
+  assert_eq $((100 + 500 + 900)) "$(jq -r .deadline_seconds <<<"$out")"
+}
+
+test_v_the_suite_duration_comes_from_the_last_ten_runs() {
+  local s="$TEST_TMPDIR/vd.md" h="$TEST_TMPDIR/vdruns" out= i=
+  vd_standards "$s" "sh lint.sh"
+  vd_ledger "$h" old "sh full.sh" 5000
+  touch -t 202601010000 "$h/old"
+  for i in 0 1 2 3 4 5 6 7 8 9; do
+    vd_ledger "$h" "new$i" "sh full.sh" $((700 + i))
+    touch -t "20260201000$i" "$h/new$i"
+  done
+  out=$(vd --file "$s" --history "$h" --criteria 1 --suite "sh full.sh")
+  assert_eq 709 "$(jq -r .suite_seconds <<<"$out")"
+}
+
 test_v_start_with_test_selection_on_allows_for_the_full_suite_of_a_high_risk() {
   setup_wave
   record_checks
@@ -1028,6 +1050,24 @@ test_v_a_verifier_stopped_at_its_deadline_after_judging_a_criterion_unmet_fails_
   assert_eq 6 "$JUDGE_STATUS"
   assert_contains "$JUDGE_OUT" "It says hi"
   assert_eq 1 "$(state_get '.tickets["1"].failures | length')"
+  # The checks it never ran are recorded ones, and the evidence says so.
+  assert_contains "$(state_get '.tickets["1"].evidence.checks.fallback')" "stopped at its deadline"
+}
+
+# The judge overwrites a built-screenshot criterion with what is stored, so the
+# stopped verifier's "unmet" on one is no judgment to charge or pass on.
+test_v_a_stopped_verifiers_unmet_built_screenshot_criterion_is_not_a_judgment() {
+  setup_wave
+  returned_ticket
+  export VERIFIER_HANG=after-verdict VERIFIER_UNMET="A built screenshot shows it"
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null 2>&1
+  wait_for "$RUN_DIR/../hung" 30
+  jq '.acceptance += [{criterion: "A built screenshot shows it", met: false, evidence: {why: "none"}}]' \
+    "$RUN_DIR/results/verify-1.1.result.json" >"$TEST_TMPDIR/v.json"
+  cp "$TEST_TMPDIR/v.json" "$RUN_DIR/results/verify-1.1.result.json"
+  kill -ALRM "$(cat "$RUN_DIR/workers/verify-1.1/runner.pid")"
+  judge_verifier 1
+  assert_eq 14 "$JUDGE_STATUS"
 }
 
 test_v_checks_run_records_how_long_each_check_took() {
