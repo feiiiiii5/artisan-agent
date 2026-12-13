@@ -59,6 +59,8 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 PLUGIN_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 # shellcheck source=lib/state-lib.sh
 . "$SCRIPT_DIR/lib/state-lib.sh"
+# shellcheck source=lib/plan-lib.sh
+. "$SCRIPT_DIR/lib/plan-lib.sh"
 # shellcheck source=lib/version-lib.sh
 . "$SCRIPT_DIR/lib/version-lib.sh"
 # shellcheck source=lib/gate-lib.sh
@@ -414,7 +416,7 @@ plan_rows() {
 }
 
 sweep_plans() {
-  local rows= p= n= t= j= total= title= blockers= subs= tickets= open_tickets= approved= first="" locked= held= rows_out="" waiting=""
+  local rows= p= n= t= j= total= title= blockers= members= tickets= open_tickets= approved= first="" locked= held= rows_out="" waiting=""
   rows=$(plan_rows)
   [ -n "$rows" ] || return 0
   locked=0
@@ -425,15 +427,15 @@ sweep_plans() {
     title=$(jq -r .title <<<"$p")
     blockers=$(gh api "repos/$REPO/issues/$n/dependencies/blocked_by" 2>/dev/null \
       | jq -r '[.[] | select((.state // "open" | ascii_downcase) == "open") | "#\(.number)"] | join(", ")') || blockers=""
-    subs=$(gh api "repos/$REPO/issues/$n/sub_issues" 2>/dev/null | jq -c '[.[].number]') || subs="[]"
-    [ -n "$subs" ] || subs="[]"
-    link_missing_subs "$n" "$(jq -r '.body // ""' <<<"$p")" "$subs"
-    if [ "$subs" = "[]" ]; then
-      subs=$(jq -c '[.body // "" | scan("- \\[ \\] #([0-9]+)") | .[0] | tonumber]' <<<"$p")
+    if ! members=$(plan_members "$REPO" "$n"); then
+      rows_out="$rows_out| #$n ($title) | unknown | not started: its tickets couldn't be read |
+"
+      continue
     fi
+    link_missing_subs "$n" "$(jq -r '.body // ""' <<<"$p")" "$(jq -c '[.[] | select(.found_in != "body") | .number]' <<<"$members")"
     # Only open tickets count; any already in a run mean the plan has started.
     total=0 open_tickets=0 tickets=""
-    for t in $(jq -r '.[]' <<<"$subs"); do
+    for t in $(jq -r '.[].number' <<<"$members"); do
       j=$(issue_json "$t") || continue
       [ "$(lower "$(jq -r .state <<<"$j")")" = open ] || continue
       total=$((total + 1))
