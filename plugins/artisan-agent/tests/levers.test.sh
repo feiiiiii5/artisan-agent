@@ -420,6 +420,37 @@ test_a_design_ruling_for_a_ticket_no_longer_blocked_on_it_is_only_recorded() {
   assert_eq null "$(state_get '.tickets["1"].steering')"
 }
 
+test_a_ruled_tickets_uncommitted_work_is_committed_before_the_fresh_worker() {
+  setup_levers
+  block_ticket_1_on_design
+  git_quiet -C "$PROJECT" worktree add -q -b agent/1 "$TEST_TMPDIR/prev"
+  echo half >"$TEST_TMPDIR/prev/half.txt"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" ".tickets[\"1\"] |= (.worktree = \"$TEST_TMPDIR/prev\" | .branch = \"agent/1\")"
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues"
+  "$W" dispatch "$RUN_DIR" 1 >/dev/null
+  assert_eq half "$(git -C "$PROJECT" show agent/1:half.txt)"
+  wait_for "$RUN_DIR/results/1.2.exit.json" 60
+}
+
+test_a_design_ruling_for_a_ticket_also_waiting_on_a_question_is_kept_but_does_not_queue_it() {
+  setup_levers
+  block_ticket_1_on_design
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].blocked_reason = "waiting on the answer to #9"'
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues"
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_eq "waiting on the answer to #9" "$(state_get '.tickets["1"].blocked_reason')"
+  assert_contains "$(state_get '.tickets["1"].steering[0].note')" "Two queues"
+}
+
+test_a_design_ruling_leaves_a_ticket_with_a_waiting_exception_decision_to_that_decision() {
+  setup_levers
+  block_ticket_1_on_design
+  queue_decision '{"kind": "exception", "ticket": "1", "question": "Retry with notes or drop?"}'
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues"
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_eq null "$(state_get '.tickets["1"].steering')"
+}
+
 # ------------------------------------------------------------------ urgent
 
 test_an_urgent_ticket_dispatches_at_once_on_an_extra_slot_from_main() {

@@ -741,6 +741,9 @@ STATE_JQ_DEFS='
   def takes_ruling($dec):
     $dec.kind == "design" and .tickets[$dec.ticket].status == "blocked"
     and ([.decisions[] | select(.ticket == $dec.ticket and .status == "waiting" and ticket_exception)] == []);
+  # A ticket waiting on a filed question as well (questions.sh) stays blocked
+  # until that is answered; the ruling is kept for its next brief.
+  def waits_on_question($t): .tickets[$t].blocked_reason // "" | startswith("waiting on the answer to #");
   # A retry needs its note, except at an unmeetable gate, as on gate-action.sh.
   def retry_needs_note($dec):
     $dec.kind == "base-red" or (requeues_ticket($dec) and $dec.reason != "unmeetable");
@@ -789,7 +792,8 @@ STATE_JQ_DEFS='
               + (if ($d.note // "") == "" then "" else ". \($d.note)" end)
               + (if $dec.recommendation then " (The recommendation had been: \($dec.recommendation))" else "" end);
               $at)
-            | del(.tickets[$dec.ticket].blocked_reason)
+            | if $s0 | waits_on_question($dec.ticket) then .tickets[$dec.ticket].status = "blocked"
+              else del(.tickets[$dec.ticket].blocked_reason) end
           elif $d.choice != "retry" then .
           elif $dec.kind == "base-red" and $s0.base_park != null then
             reduce ($s0.base_park | (.tickets // [.ticket])[] | select(. as $t | $s0.tickets[$t].status == "returned")) as $t (.;
