@@ -413,8 +413,19 @@ cmd_build() {
   local vcrit= vdl= vleave=
   vcrit=$(printf '%s' "$out" | jq '[.tickets[] | (.acceptance // []) | length] | max // 0')
   [ "$gate" != ci ] || vleave=$suite
+  # Where a verifier may run the full suite (test selection in effect, or a
+  # local merge gate), its deadline holds it too (#933).
+  local -a vfull=()
+  local whole=""
+  whole=$(jq -r '.suite_command // empty' <<<"$out")   # the run's, as verify.sh reads it
+  if [ -n "$whole" ] && { [ "$gate" != ci ] \
+      || [ "$(printf '%s' "$out" | jq -r '(.config.test_selection | tostring) != "off" and (.config.test_selection | tostring) != "false" and (.config.selected_tests_command // "" | tostring) != ""')" = true ]; }; then
+    local vgate=""
+    [ -z "$mins" ] || vgate=$(jq -r 'if .slowest then .slowest * 60 | ceil else empty end' <<<"$mins")
+    vfull=(--suite "$whole" ${vgate:+--suite-seconds "$vgate"})
+  fi
   vdl=$("$SCRIPT_DIR/verifier-deadline.sh" ${where[@]+"${where[@]}"} --history "$history" --criteria "$vcrit" \
-    ${vleave:+--leave "$vleave"}) || exit 1
+    ${vleave:+--leave "$vleave"} ${vfull[@]+"${vfull[@]}"}) || exit 1
   out=$(printf '%s' "$out" | jq --argjson v "$vdl" '.verifier_deadline = $v')
   # Open decisions (criterion 8, references/open-decisions.md): each one the
   # draft records stands until the Artisan keeps its ticket with a reason
@@ -776,7 +787,8 @@ cmd_render() {
       ( $p.verifier_deadline // null | if . == null then empty else
         "### Verifier deadline",
         (if ($p.verifier.minutes // null) != null then
-           "Each verifier gets \($p.verifier.minutes * 2) minutes (source: the plan'"'"'s own `verifier.minutes` of \($p.verifier.minutes), doubled; the measured figure would have been \((.deadline_seconds / 60 | ceil)) minutes). It is told not to rerun the full suite by hand."
+           (if .suite_recorded then (.suite_seconds + .allowance_seconds) / 60 | ceil else 0 end) as $least
+           | "Each verifier gets \([$p.verifier.minutes * 2, $least] | max) minutes\(if $least > $p.verifier.minutes * 2 then ", raised to hold the full suite it may run and its criteria" else "" end) (source: the plan'"'"'s own `verifier.minutes` of \($p.verifier.minutes), doubled; the measured figure would have been \((.deadline_seconds / 60 | ceil)) minutes). It is told not to rerun the full suite by hand."
          else
            "Each verifier gets \((.deadline_seconds / 60 | ceil)) minutes at most (\(.criteria) criteria on the widest ticket; source: \(.source)): \(.note). It is told not to rerun the full suite by hand."
          end),

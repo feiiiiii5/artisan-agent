@@ -362,14 +362,33 @@ cmd_start() {
   # Its deadline (#347): the plan's own minutes (twice them) when it sets
   # them; else the measured time of the checks it will run plus room for the
   # criteria (verifier-deadline.sh), or the fixed 30 minutes without history.
-  local dl="" dl_seconds="" dl_source=""
+  # Where it may run the full suite (a high change risk, or a local merge
+  # gate), either one holds the suite's recent duration too (#933).
+  local dl="" dl_seconds="" dl_source="" least=0
+  local -a full=()
+  if [ -n "$riskout" ] || [ "$gate" != ci ]; then
+    local whole="$suite" gsecs=""
+    [ -n "$whole" ] || whole=$("$SCRIPT_DIR/checks.sh" suite --file "$std" 2>/dev/null) || whole=""
+    if [ -n "$whole" ]; then
+      full=(--suite "$whole")
+      [ "$gate" != ci ] || gsecs=$(gate_slowest_seconds)
+      [ -z "$gsecs" ] || full+=(--suite-seconds "$gsecs")
+    fi
+  fi
+  if [ -z "$minutes" ] || [ ${#full[@]} -gt 0 ]; then
+    dl=$("$SCRIPT_DIR/verifier-deadline.sh" --file "$std" --history "$(dirname "$RUN_DIR")" --criteria "$ccount" \
+      ${leave:+--leave "$leave"} ${full[@]+"${full[@]}"}) || die "could not work out the verifier's deadline"
+  fi
   if [ -n "$minutes" ]; then
     dl_seconds=$(awk -v m="$minutes" 'BEGIN { s = m * 2 * 60; if (s > int(s)) s = int(s) + 1; print s }') # portable: numbers only
     dl_source="the plan's verifier.minutes ($minutes, doubled)"
+    [ -z "$dl" ] || least=$(jq -r 'if .suite_recorded then .suite_seconds + .allowance_seconds else 0 end' <<<"$dl")
+    if [ "$least" -gt "$dl_seconds" ]; then
+      dl_seconds=$least
+      dl_source="$dl_source, raised to hold the full suite it may run and its criteria"
+    fi
   else
     minutes=$DEFAULT_MINUTES
-    dl=$("$SCRIPT_DIR/verifier-deadline.sh" --file "$std" --history "$(dirname "$RUN_DIR")" --criteria "$ccount" \
-      ${leave:+--leave "$leave"}) || die "could not work out the verifier's deadline"
     dl_seconds=$(jq -r .deadline_seconds <<<"$dl")
     dl_source="$(jq -r '.source + ": " + .note' <<<"$dl") ($(jq -r .runs <<<"$dl") earlier check outputs read)"
   fi
@@ -382,7 +401,7 @@ cmd_start() {
       "$t" "$ref" "$title" "$n" "$RUN_ID" "$PLUGIN_DIR/skills/implement-plan/references/verifier.md"
     printf -- '- You are in a detached checkout of the worker'"'"'s commit %s.\n' "$tip"
     printf -- '- The diff to verify: git diff %s...%s\n' "$base" "$tip"
-    printf -- '- Your deadline is %s minutes of wall-clock time (%s). It covers the recorded checks plus your look at each criterion; at the deadline you are stopped with no verdict. Never rerun the full suite by hand: where a recorded check is the suite it ran it (or the merge gate will), and a second run, or one under load, is what runs out the deadline. Test a criterion with the test files that bear on it.\n' \
+    printf -- '- Your deadline is %s minutes of wall-clock time (%s). It covers the recorded checks, the full suite where you may run it, and your look at each criterion; at the deadline you are stopped with no verdict. Never rerun the full suite by hand: where a recorded check is the suite it ran it (or the merge gate will), and a second run, or one under load, is what runs out the deadline. Test a criterion with the test files that bear on it.\n' \
       "$(( (dl_seconds + 59) / 60 ))" "$dl_source"
     printf -- '- Guardrails that apply to this ticket (an area-scoped one only if the ticket touches its area): run %s resolve --run-dir %s --ticket %s\n' \
       "$SCRIPT_DIR/guardrails.sh" "$RUN_DIR" "$t"
@@ -803,8 +822,18 @@ cmd_judge() {
     --arg t "$t" --argjson n "$n" --argjson v "$v" \
     --argjson w "${wcost:-null}" --argjson vc "${vcost:-null}"
 
-  local why=
-  case "$cls" in
+  local why= stopped=
+  # A verifier stopped at its deadline (#933) that had already written a
+  # verdict finding a criterion unmet judged the ticket: it counts. With none
+  # unmet it is an error like any other, so a fresh verifier takes its place
+  # and no attempt is charged. A built-screenshot criterion doesn't count: the
+  # judge sets it from what is stored, whatever the verifier said.
+  if [ "$cls" = "failed deadline" ] \
+    && jq -e 'any(.acceptance[]?; .met == false
+      and ((.criterion // "") | test("built[- ]screenshot"; "i") | not))' "$verdict" >/dev/null 2>&1; then
+    stopped=1
+  fi
+  case "${stopped:+completed}$cls" in
     completed*)
       jq -e '(.acceptance | type) == "array" and (.acceptance | length) > 0' "$verdict" >/dev/null 2>&1 \
         || why="the verdict is not in the evidence format"
@@ -835,11 +864,11 @@ cmd_judge() {
     && [ "${cout%%$'\n'*}" != "$cout" ]; then
     cran=${cout%%$'\n'*}
     cres=${cout#*$'\n'}
-    if [ -z "$why" ] && [ "$ck_recorded" = true ] && [ "$cran" != true ]; then
+    if [ -z "$why$stopped" ] && [ "$ck_recorded" = true ] && [ "$cran" != true ]; then
       why="the verifier did not run the recorded checks"
     fi
   else
-  if [ -z "$why" ] && [ "$ck_recorded" = true ] \
+  if [ -z "$why$stopped" ] && [ "$ck_recorded" = true ] \
     && ! jq -e --argjson ck "$ck" '.recorded == true and (.results | type) == "array"
           and [.results[].command] == $ck.commands' "$cres" >/dev/null 2>&1; then
     why="the verifier did not run the recorded checks"
@@ -860,6 +889,10 @@ cmd_judge() {
   # A spot check that disagreed with the ledger (#547) is filed whatever
   # becomes of the verdict.
   file_spot_finding "$t" "$n" "$RUN_DIR/${ck_results%.json}.spot-mismatch"
+  if [ -n "$stopped" ] && [ "$ck_recorded" = true ]; then
+    cres=$(printf '%s' "$cres" | jq -c 'if .recorded == false
+      then .fallback = "the verifier was stopped at its deadline before it ran the recorded checks" else . end')
+  fi
   [ -n "$why" ] || cres=$(ci_only_results "$t" "$ck" "$cres")
   if [ -n "$why" ]; then
     remove_worktree "$wt"

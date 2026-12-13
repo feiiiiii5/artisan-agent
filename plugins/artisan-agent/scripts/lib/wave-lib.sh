@@ -58,6 +58,17 @@ open_run() { # run-dir
 run_gate_mode() { (cd "$MAIN" && "$SCRIPT_DIR/merge-gate.sh" mode); }
 
 get() { jq -r "$@" "$FILE"; }
+
+# gate_slowest_seconds: the slowest of the gate workflow's recent runs, in
+# seconds (#933); nothing with no workflow or no history.
+gate_slowest_seconds() {
+  local wf="" repo="" m=""
+  wf=$(get '.plan.config.ci_gate.workflow // empty')
+  repo=$(get -r '.repo // empty')
+  [ -n "$wf" ] && [ -n "$repo" ] || return 0
+  m=$("$SCRIPT_DIR/merge-gate.sh" minutes --provider "$(get -r '.plan.config.ci_gate.provider // "github-actions"')" --repo "$repo" --workflow "$wf" 2>/dev/null) || return 0
+  jq -r 'if .slowest then .slowest * 60 | ceil else empty end' <<<"$m"
+}
 # fields name... -- filter [jq args...]: several values in one read (state_fields).
 fields() { state_fields "$FILE" "$@"; }
 
