@@ -141,3 +141,9 @@ selected_tests_command: bash plugins/artisan-agent/tests/run.sh -j 8 --files {te
 # tests/run.sh writes them as JUnit XML. Setup proved that a broken test shows
 # as failed in them, named by its file.
 test_results: plugins/artisan-agent/tests/results/*.xml
+
+# The release step (#890), so the end gate offers 'approve, merge and release':
+# tags the merged plugin version, publishes its changelog entry as the GitHub
+# release and updates the installed plugin.
+end_gate:
+  release_command: bash scripts/release.sh
