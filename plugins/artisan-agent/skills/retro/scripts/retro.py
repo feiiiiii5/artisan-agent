@@ -54,6 +54,7 @@ Usage (python3 -I retro.py <command> ...):
 Standard-library Python 3.
 """
 import difflib
+import glob
 import json
 import os
 import re
@@ -264,6 +265,40 @@ def merge_gate_costs(s, merged):
             "median_minutes": median(each), "red": {"total": own + base + flaky + infrastructure + no_verdict, "own": own, "base": base,
                     "flaky": flaky, "infrastructure": infrastructure, "no_verdict": no_verdict},
             "not_run": {"skipped": skipped, "reused": reused}}
+
+
+def ci_job_times(run_dir):
+    """The median queue and run seconds of each CI job over the run's CI runs
+    (#954): every merge gate's record and every worker's ci_runs, under the
+    run folder's results/. One figure per run and job, the last record of it
+    that has times. Records from before #954 have none, so the list is empty."""
+    seen = {}
+    for path in sorted(glob.glob(os.path.join(glob.escape(run_dir), "results", "*.json"))):
+        d = load(path, {})
+        if not isinstance(d, dict):
+            continue
+        for r in [d.get("record")] + list(d.get("ci_runs") or []):
+            if not isinstance(r, dict):
+                continue
+            for j in r.get("jobs") or []:
+                if isinstance(j, dict) and ("queued_seconds" in j or "run_seconds" in j):
+                    seen[(str(r.get("run_id")), str(j.get("name")))] = j
+    by_job = {}
+    for (_, name), j in seen.items():
+        by_job.setdefault(name, []).append(j)
+
+    def med(rows, key):
+        return median([j[key] for j in rows if isinstance(j.get(key), (int, float))])
+    return [{"name": name, "runs": len(rows), "median_queued_seconds": med(rows, "queued_seconds"),
+             "median_run_seconds": med(rows, "run_seconds")} for name, rows in sorted(by_job.items())]
+
+
+def ci_jobs_table(jobs):
+    def secs(x):
+        return "-" if x is None else "%s s" % x
+    return "| CI job | Runs | Median queued | Median run |\n|---|---|---|---|\n" + "\n".join(
+        "| %s | %d | %s | %s |" % (cell(j["name"]), j["runs"], secs(j["median_queued_seconds"]),
+                                   secs(j["median_run_seconds"])) for j in jobs)
 
 
 def artisan_wait(s):
@@ -557,6 +592,7 @@ def facts(state_path, jobs_md, actions_path=None, misses_path=None, history_path
         "leverage": dict(leverage, trend=leverage_trend(history_path, s.get("repo") or "unknown", s.get("run_id"), leverage)),
         "merge_gates": gate_limit(s, merge_gate_costs(s, len(merged))),
         "artisan_wait": artisan_wait(s),
+        "ci_jobs": ci_job_times(os.path.dirname(os.path.abspath(state_path))),
         "open_decision_wait": open_decision_wait(s),
         "stages": stages_facts(stages_path),
         "selection": selection_facts(s, merged, history_path),
@@ -894,6 +930,8 @@ def render(checked_path, facts_path, questions_path, motivation_path=None):
     if "merge_gates" in f:  # facts from before #199 have none
         out += [gate_costs_table(f["merge_gates"], f["artisan_wait"]), ""]
         out += over_limit_lines(f["merge_gates"])
+    if f.get("ci_jobs"):
+        out += [ci_jobs_table(f["ci_jobs"]), ""]
     out += ["### How did this run feel?", ""]
     if motivation_path and os.path.isfile(motivation_path):
         with open(motivation_path) as fh:

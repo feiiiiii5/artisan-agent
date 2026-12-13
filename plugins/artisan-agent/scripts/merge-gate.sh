@@ -61,7 +61,9 @@
 #       (default origin), dispatch FILE there (gh workflow run), wait for the
 #       workflow_dispatch run on B whose head SHA is SHA, and delete B, pass
 #       or fail. Prints the gate's record as JSON: {mode: "ci", workflow,
-#       branch, sha, run_id, url, conclusion, jobs: [{name, conclusion}]}
+#       branch, sha, run_id, url, conclusion, jobs: [{name, conclusion,
+#       queued_seconds, run_seconds}]} (the times where the provider gives
+#       them, #954)
 #       (run_id, url, conclusion null when no run concluded; with a "why"
 #       when CI gave no verdict). Exit 0 the run concluded success; 7 red:
 #       it concluded failure or timed_out (the suite failed or hung); 19 no
@@ -218,6 +220,7 @@ set -euo pipefail
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 # shellcheck source=lib/capabilities-lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib/capabilities-lib.sh"
+. "$(cd "$(dirname "$0")" && pwd)/lib/ci-job-times.sh"
 HOST_FILE=${ARTISAN_HOME:-$CFG/artisan-agent}/host.json
 
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -352,11 +355,11 @@ ci() { "$CI_PROVIDER_SH" ${CI_PROVIDER:+--provider "$CI_PROVIDER"} --repo "$CI_R
 # RATE_KIND is "rate-limited" once a rate limit decided the gate's outcome.
 CI_POLL=60 NO_BUDGET= CI_RATE_MIN=300 RATE_LIMITED='[]' RATE_KIND= RATE_LAST=0
 record() { # run-json why
-  jq -nc --argjson r "$1" --arg why "$2" --arg wf "$CI_WF" --arg b "$CI_BRANCH" --arg sha "$CI_SHA" \
+  jq -nc --argjson r "$(with_job_times "$1")" --arg why "$2" --arg wf "$CI_WF" --arg b "$CI_BRANCH" --arg sha "$CI_SHA" \
     --argjson rr "$RUNNER_RERUNS" --argjson rl "$RATE_LIMITED" --arg kind "$RATE_KIND" '
     {mode: "ci", tier: "ci", workflow: $wf, branch: $b, sha: $sha,
      run_id: ($r.id // null), url: ($r.url // null), conclusion: ($r.conclusion // null),
-     jobs: [($r.jobs // [])[] | {name, conclusion}]}
+     jobs: [($r.jobs // [])[] | {name, conclusion} + (if has("queued_seconds") then {queued_seconds, run_seconds} else {} end)]}
     + (if $rr == [] then {} else {runner_reruns: $rr} end)
     + (if $rl == [] then {} else {rate_limited: $rl} end)
     + (if $kind == "" then {} else {kind: $kind} end)
@@ -1034,6 +1037,7 @@ base_check() {
       # A test named in the log is a real failure, never marked flaky (#458).
       bsteps=$(failed_step_summary "$(jq -r .id <<<"$brun")" | jq -c --argjson bt "$btests" 'if ($bt.total // 0) > 0 then .flaky = false else . end') ;;
   esac
+  [ -z "${rr:-}" ] || rr=$(with_job_times "$rr")
   # The same test: the same job and name (its line may move with the change).
   out=$(jq -c --arg rc "$rconc" --arg bc "$bconc" --argjson ra "$((att0 + 1))" --argjson rr "${rr:-null}" \
       --argjson b "$brun" --argjson bt "$btests" --argjson bs "$bsteps" --arg bu "$bunjudged" --arg rw "$rwhy" --arg rerunid "$newid" --arg bsha "$CI_BASE" --arg bb "$bbranch" '
@@ -1053,7 +1057,7 @@ base_check() {
                    conclusion: (if $bc == "" then null else $bc end), failing_tests: $bt}
                    + $bs
                    + (if $bu == "" then {} else {unjudged: $bu} end))}}
-    | if $v == "flaky" then .conclusion = "success" | .jobs = (if $rr == null then .jobs else [($rr.jobs // [])[] | {name, conclusion}] end)
+    | if $v == "flaky" then .conclusion = "success" | .jobs = (if $rr == null then .jobs else [($rr.jobs // [])[] | {name, conclusion} + (if has("queued_seconds") then {queued_seconds, run_seconds} else {} end)] end)
       elif $v == "new" and $bred and $theirs != [] then
         .failing_tests = {tests: $new, total: ($new | length), truncated: false, also_on_base: (($mine | length) - ($new | length))}
       else . end' <<<"$red")

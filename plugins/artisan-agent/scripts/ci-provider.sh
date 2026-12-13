@@ -70,7 +70,7 @@
 #                              it
 #   manual-start-check FILE    0 when the workflow definition FILE can be
 #                              started by hand; 1, with why on stdout, when not
-#   capabilities               {provider, rerun_failed, test_report,
+#   capabilities               {provider, rerun_failed, job_times, test_report,
 #                              infra_signals, runner_signals, api_budget}
 #
 # Setup operations, for the CI skill; each takes the checkout DIR and writes
@@ -133,6 +133,9 @@
 # a run whose jobs were cancelled with none failed viewed as cancelled (no
 # verdict), and a fixed poll with no API wait:
 #   rerun-failed ID            rerun only the failed work on the same run
+#   job-times ID               [{id, queued_seconds, run_seconds}] for the
+#                              jobs that ran to a verdict (#954); without it
+#                              the CI records carry no job times
 #   test-report ID             structured test lines, "<job>\t\t<line>"
 #   infra-failure < VIEW       {infrastructure, flaky, failed_steps}
 #   step-summary ID            {failed_steps, flaky}

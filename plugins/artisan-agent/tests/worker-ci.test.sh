@@ -57,6 +57,15 @@ test_wci_a_worker_on_a_ci_machine_with_a_never_check_gets_ci_green_on_its_branch
   if grep -q '^pr create' "$FAKE_GH_DIR/calls"; then fail "a PR was opened"; fi
 }
 
+test_wci_the_record_gives_each_jobs_queue_and_run_seconds() {
+  setup_worker
+  printf '{"bash 5.2": [12, 250], "bash 3.2": [240, 260]}' >"$FAKE_GH_DIR/ci-job-times"
+  worker_run
+  assert_eq 0 "$RC" "$(cat "$TEST_TMPDIR/err")"
+  assert_eq '["bash 5.2",12,250] ["bash 3.2",240,260]' \
+    "$(jq -c '.jobs[] | [.name, .queued_seconds, .run_seconds]' <<<"$OUT" | tr '\n' ' ' | sed 's/ $//')"
+}
+
 test_wci_a_red_run_says_so_with_its_failing_tests_and_a_rerun_after_the_fix_is_green() {
   setup_worker
   echo failure >"$FAKE_GH_DIR/ci-outcome"

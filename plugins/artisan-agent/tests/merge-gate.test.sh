@@ -45,6 +45,16 @@ merge_1() {
 
 ci_branches() { git -C "$ORIGIN" for-each-ref --format='%(refname:short)' 'refs/heads/ci/'; }
 
+test_mg_the_ci_gates_record_gives_each_jobs_queue_and_run_seconds() {
+  setup_ci
+  printf '{"bash 5.2": [12, 250], "bash 3.2": [240, 260]}' >"$FAKE_GH_DIR/ci-job-times"
+  verified_ticket
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq '["bash 5.2",12,250] ["bash 3.2",240,260]' \
+    "$(state_get '.tickets["1"].suite.jobs[] | [.name, .queued_seconds, .run_seconds] | tojson' | tr '\n' ' ' | sed 's/ $//')"
+}
+
 test_mg_a_green_ci_run_for_the_merge_commit_records_the_merge_and_no_suite_runs_here() {
   setup_ci
   verified_ticket
