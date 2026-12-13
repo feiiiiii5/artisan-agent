@@ -216,7 +216,7 @@ cmd_run() {
     printf '\n### ARTISAN.md (the seven rules kept skills must not break)\n\n'
     cat "$PLUGIN_ROOT/ARTISAN.md"
   } >"$judge_prompt"
-  headless_args "$JUDGE_TOOLS"
+  headless_trimmed_args "$JUDGE_TOOLS"
   ( cd "$work" && ARTISAN_ROLE=upstream-judge "$CLAUDE" -p "$(cat "$judge_prompt")" "${HEADLESS_ARGS[@]}" \
       --model "${ARTISAN_UPSTREAM_MODEL:-claude-sonnet-5-5}" --max-budget-usd "${ARTISAN_UPSTREAM_BUDGET:-1.00}" \
       --output-format json >"$work/judge-session.json" 2>"$work/judge-session.err" ) \

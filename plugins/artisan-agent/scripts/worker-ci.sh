@@ -80,6 +80,8 @@ die() { printf 'worker-ci.sh: %s\n' "$*" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 # shellcheck source=lib/floor-lib.sh
 . "$SCRIPT_DIR/lib/floor-lib.sh"
+# shellcheck source=lib/suite-mark-lib.sh
+. "$SCRIPT_DIR/lib/suite-mark-lib.sh"
 . "$SCRIPT_DIR/lib/ci-job-times.sh"
 
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -175,6 +177,7 @@ cmd_run() {
   fi
 
   started=$(now_iso)
+  [ "$selection" != null ] || suite_mark ${wait_run:+resume}
   if [ -n "$wait_run" ]; then
     # Waiting on a run an earlier call dispatched: no push, no new dispatch.
     id=$wait_run
@@ -203,6 +206,7 @@ cmd_run() {
       # A run this call started keeps its handle even when it can't be read.
       [ -n "$run" ] || { [ -n "$wait_run" ] && run='{}' || run=$(jq -nc --arg id "$id" '{id: ($id | tonumber? // $id)}'); }
       record "$run" "no conclusion from $wf for $sha within $timeout minutes"
+      SUITE_MARK="" # still going: --wait-run takes the mark up again
       return 19
     fi
     sleep "$poll"

@@ -839,6 +839,8 @@ cmd_judge() {
     && jq -e 'any(.acceptance[]?; .met == false
       and ((.criterion // "") | test("built[- ]screenshot"; "i") | not))' "$verdict" >/dev/null 2>&1; then
     stopped=1
+    # counted as a verdict, and status still names it as stopped (#907)
+    apply '.tickets[$t].verifications[-1].stopped_at_deadline = true' --arg t "$t"
   fi
   case "${stopped:+completed}$cls" in
     completed*)

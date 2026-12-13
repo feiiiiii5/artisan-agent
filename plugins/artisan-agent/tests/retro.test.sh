@@ -346,6 +346,7 @@ STUB
   for tool in 'Bash(ls:*)' 'Bash(head:*)' 'Bash(python3 -I:*)' 'Bash(jq:*)' Write; do
     assert_contains "$args" "$tool"
   done
+  assert_contains "$args" "[--strict-mcp-config]"
   assert_contains "$(cat "$RUN_DIR/retro/prompt.md")" "- Chat log: \`$RUN_DIR/retro/chat.md\`"
   assert_contains "$(cat "$RUN_DIR/retro/chat.md")" "chat line"
   assert_contains "$(cat "$RUN_DIR/retro/prompt.md")" "Prepare the retro"
