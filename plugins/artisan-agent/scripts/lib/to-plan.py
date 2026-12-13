@@ -807,14 +807,25 @@ def step_warnings(tickets, graph):
 BUILT_SCREENSHOT = re.compile(r"built[- ]screenshot", re.I)
 
 
+def criteria_place(ticket):
+    """Where a new criterion goes, from graph's acceptance_source. A body
+    checklist replaces a triage comment's criteria whole (#897)."""
+    source = ticket.get("acceptance_source")
+    if not source or source == "body":
+        return "to its `## Acceptance criteria` checklist"
+    where = "" if source == "comment" else " (%s)" % source
+    return ("to the acceptance criteria in its triage comment%s, not the body: a checklist in the body would "
+            "replace every criterion in the comment" % where)
+
+
 def screenshot_warnings(tickets):
     """Each agent ticket that cites journey steps and has no criterion the judge
     reads as the built-screenshot one (#825): it would pass with no screenshot."""
     return [(describe(tickets, n),
              "cites journey steps (%s) and has no built-screenshot criterion, so the judge would pass it with no "
-             "screenshot. Add one to its `## Acceptance criteria` checklist, such as \"A built screenshot of each "
-             "changed step is captured\", then graph again. The plan can't be approved while this stands."
-             % cell(", ".join(tickets[n]["steps"])))
+             "screenshot. Add one %s, such as \"A built screenshot of each changed step is captured\", then "
+             "graph again. The plan can't be approved while this stands."
+             % (cell(", ".join(tickets[n]["steps"])), criteria_place(tickets[n])))
             for n in sorted(tickets, key=key)
             if tickets[n].get("steps") and not human_check_for(tickets, n)
             and not any(BUILT_SCREENSHOT.search(str(c)) for c in tickets[n].get("acceptance") or [])]
