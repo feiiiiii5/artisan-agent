@@ -731,6 +731,13 @@ STATE_JQ_DEFS='
     [(.exception_gates // [])[] | select(.decision == $id and (.status == "open" or .status == "deferred"))] | first;
   # An exception decision about a ticket: guardrail-base asks about main.
   def ticket_exception: .kind == "exception" and .reason != "guardrail-base" and .ticket != null;
+  # Whether retry on decision $dec queues its ticket again: blocked by it, or
+  # waiting at its exception gate.
+  def requeues_ticket($dec):
+    ($dec | ticket_exception) and (.tickets[$dec.ticket].status == "blocked" or decision_gate($dec.id) != null);
+  # A retry needs its note, except at an unmeetable gate, as on gate-action.sh.
+  def retry_needs_note($dec):
+    $dec.kind == "base-red" or (requeues_ticket($dec) and $dec.reason != "unmeetable");
   # The checks lever.sh decide makes on a ruling $d for decision $id, when it
   # is written and again when a sweep applies it: {code, why} (6 refused, 2 a
   # wrong choice), or nothing when the ruling can be applied.
@@ -750,19 +757,18 @@ STATE_JQ_DEFS='
             {code: 6, why: "decision \($id) is a \($dec.kind) decision, answered with \($other)"}
           elif $choices != null and ($choices | index($d.choice)) == null then
             {code: 2, why: "\($d.choice) is not a choice for decision \($id): \($choices | join(" or "))\(if $dec | ticket_exception then " (answer the others on its exception gate, gate-action.sh)" else "" end)"}
-          elif ($s | decision_gate($id)) != null then
-            {code: 6, why: "decision \($id) has exception gate #\($s | decision_gate($id) | .issue): answer it with gate-action.sh"}
-          elif ($dec | ticket_exception) and $s.tickets[$dec.ticket].status != "blocked" then
+          elif ($dec | ticket_exception) and ($s | requeues_ticket($dec) | not) then
             {code: 6, why: "#\($dec.ticket) is \($s.tickets[$dec.ticket].status // "not in the run"), not blocked: there is nothing to retry"}
-          elif $d.choice == "retry" and (($dec | ticket_exception) or $dec.kind == "base-red") and ($d.note // "") == "" then
+          elif $d.choice == "retry" and ($s | retry_needs_note($dec)) and ($d.note // "") == "" then
             {code: 2, why: "retrying decision \($id) needs --note TEXT, the steering note for the new worker"}
           else empty end
       end;
   # Waiting decision id answered with ruling $d, and what the ruling does:
   # retry on a base-red park (#457) sends its tickets, still returned, back to
   # queued with the note, like steering (no attempt used), and clears the park;
-  # retry on the exception decision of a blocked ticket (#920) queues it for a
-  # fresh worker with the note and one more attempt, as retry on its gate does.
+  # retry on the exception decision of a ticket (#920) does what gate-action.sh
+  # retry does: queued for a fresh worker with the note and one more attempt, and
+  # its exception gate, if it has one, decided; sweep.sh closes the gate issue.
   def apply_decision($id; $d; $at):
     . as $s0
     | ([.decisions[] | select(.id == $id and .status == "waiting")] | first) as $dec
@@ -774,13 +780,27 @@ STATE_JQ_DEFS='
             reduce ($s0.base_park | (.tickets // [.ticket])[] | select(. as $t | $s0.tickets[$t].status == "returned")) as $t (.;
               steered($t; $d.note; $at))
             | .base_park = null
-          elif ($dec | ticket_exception) and ($d.note // "") != "" and $s0.tickets[$dec.ticket].status == "blocked"
-               and ($s0 | decision_gate($id)) == null then
-            steered($dec.ticket; $d.note; $at)
-            | .tickets[$dec.ticket] |= (del(.blocked_reason)
+          elif ($s0 | requeues_ticket($dec)) and (($d.note // "") != "" or ($s0 | retry_needs_note($dec) | not)) then
+            ($s0 | decision_gate($id)) as $gate
+            | (if $dec.reason == "unmeetable" then
+                 "The Artisan judges these criteria meetable, though the last worker said no worker could meet them: \($s0.tickets[$dec.ticket].unmeetable.criteria // [] | map(.criterion) | join("; ")). Meet them; do not list them as unmeetable again."
+                 + (if ($d.note // "") == "" then "" else " \($d.note)" end)
+               else $d.note end) as $note
+            | .tickets[$dec.ticket] |= (.status = "queued" | .pid = null | del(.blocked_reason)
                 | .extra_attempts = ((.extra_attempts // 0) + 1)
+                | .notes = ((.notes // []) + [{note: $note, issue: $gate.issue, by: $d.by, at: $at}])
                 | if .unmeetable then .unmeetable.status = "answered" else . end
                 | if .environment then .environment.status = "answered" else . end)
+            | if $gate == null then .
+              else
+                {by: $d.by, at: $at, notes: $note} as $r
+                | .exception_gates |= map(if .id == $gate.id then
+                    .status = "decided" | .outcome = ($r + {close_pending: true})
+                    | .answered = ((.answered // []) + [$r + {action: "retry"}])
+                  else . end)
+                | event({event: "gate-decided", gate: $gate.id, issue: $gate.issue, kind: "exception",
+                         choice: "retry", by: $d.by}; $at)
+              end
           else . end
       end;
   # Work added to a running run (#76): the ticket joins the scope with its

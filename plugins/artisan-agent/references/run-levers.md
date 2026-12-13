@@ -22,14 +22,20 @@ A waiting decision is answered with `lever.sh decide`, whether or not a wave's o
 lever.sh decide <run> <decision-id> <choice> [--note TEXT] [--by NAME] [--why W]   # state.sh decide's options
 ```
 
-With no lock holder it applies at once through `state.sh decide`. While an orchestrator holds the lock it writes `levers/decide-<id>.json` and exits 0, and the orchestrator's next sweep applies it, by the Artisan's name (`--by` changes it). `retry` on the exception decision of a blocked ticket needs `--note`: the ticket goes back to `queued` with the note as steering and one more attempt, for a fresh worker.
+With no lock holder it applies at once through `state.sh decide`. While an orchestrator holds the lock it writes `levers/decide-<id>.json` and exits 0, and the orchestrator's next sweep applies it, by the Artisan's name (`--by` changes it). `retry` on the exception decision of a blocked ticket needs `--note`: it does what `gate-action.sh retry` does. The ticket goes back to `queued` with the note and one more attempt, for a fresh worker. Its exception gate, if it has one, is decided, and the sweep comments on and closes the gate issue (tried again at the next sweep when GitHub fails). An `unmeetable` gate needs no `--note` ("retry anyway").
 
 It refuses when the ruling is written, leaving no lever file:
 
-- 6: the decision is not waiting; it has an open or deferred exception gate (answer that with `gate-action.sh`); the ticket of an exception decision is not blocked; or another command answers its kind (`review-gate`, `risk-gate`, `end-gate`, `usage`, `overrun`, `ci`, `question`, `defer-question`).
-- 2: the choice is not one for its kind (`exception`: `retry`, its other answers need the exception gate; a `guardrail-base` exception: `merge`, `keep-base`, `halt`; `orchestrator-exit`: `resume`, `retry`, `halt`; `end-gate-setup`: `retry`, `bypass`; `base-red`: `retry`; other kinds take any choice), or a retry has no `--note`.
+- 6: the decision is not waiting. Also the ticket of an exception decision that is neither blocked nor waiting at its exception gate. Also a kind another command answers: `review-gate`, `risk-gate`, `end-gate`, `usage`, `overrun`, `ci`, `question` or `defer-question`.
+- 2: a retry with no `--note`, or a choice its kind does not take. The choices are:
+  - `exception`: `retry`. Its other answers need the exception gate and `gate-action.sh`.
+  - `guardrail-base` exception: `merge`, `keep-base`, `halt`.
+  - `orchestrator-exit`: `resume`, `retry`, `halt`.
+  - `end-gate-setup`: `retry`, `bypass`.
+  - `base-red`: `retry`.
+  - Other kinds take any choice.
 
-The sweep checks again. A ruling that no longer passes (the decision was answered otherwise, or a gate opened on it in between) changes nothing and logs one `lever-refused` event.
+The sweep checks again. A ruling that no longer passes (the decision was answered otherwise in between) changes nothing and logs one `lever-refused` event.
 
 ## Adding work
 

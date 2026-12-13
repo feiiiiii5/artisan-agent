@@ -301,17 +301,39 @@ test_a_decision_made_while_a_wave_holds_the_lock_is_applied_at_the_orchestrators
   assert_contains "$(cat "$TEST_TMPDIR/out")" "orchestrator holds the state lock"
   [ -f "$RUN_DIR/levers/decide-1.json" ] || fail "no lever file"
   assert_eq waiting "$(state_get '.decisions[0].status')"
-  orch_sweep
+  assert_contains "$(orch_sweep)" "#1 is queued, dispatch it again"
   assert_eq decided "$(state_get '.decisions[0].status')"
   assert_eq Artisan "$(state_get '.decisions[0].by')"
   assert_eq Artisan "$(state_get '[.events[] | select(.event == "decided")] | first | .by')"
   assert_eq queued "$(state_get '.tickets["1"].status')"
-  assert_eq "Commit after each file" "$(state_get '.tickets["1"].steering[0].note')"
+  assert_eq "Commit after each file" "$(state_get '.tickets["1"].notes[0].note')"
   assert_eq 1 "$(state_get '.tickets["1"].extra_attempts')"
   assert_eq '["1"]' "$(jq -c '.plan.scope' "$RUN_DIR/state.json")" "a decide request adds no work"
   orch_sweep
   assert_eq 1 "$(state_get '[.events[] | select(.event == "decided")] | length')" "a second sweep applies nothing"
   assert_eq 1 "$(state_get '.tickets["1"].extra_attempts')"
+  # The orchestrator's redispatch gives the fresh worker the note.
+  ARTISAN_WRITER_PID=$ORCH "$W" dispatch "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(cat "$RUN_DIR"/prompts/1.*.md)" "Commit after each file"
+  assert_not_contains "$(cat "$RUN_DIR"/prompts/1.*.md)" "exception gate #"
+  wait_for "$RUN_DIR/results/1.2.exit.json" 60
+}
+
+test_a_retry_queued_under_the_lock_closes_the_tickets_exception_gate() {
+  setup_levers
+  block_ticket_1
+  jq -n '{number: 4, title: "Exception gate", state: "open", labels: [], body: ""}' >"$FAKE_GH_DIR/issue-4.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.decisions[0].issue = 4 | .exception_gates = [{id: "exception-1", kind: "exception",
+    status: "open", issue: 4, ticket: "1", tickets: ["1"], decision: 1, answered: []}]'
+  orchestrator_takes_the_lock
+  ( unset ARTISAN_WRITER_PID; "$L" decide "$RUN_DIR" 1 retry --note "Commit after each file" >/dev/null )
+  orch_sweep >/dev/null
+  assert_eq decided "$(state_get '.exception_gates[0].status')"
+  assert_eq Artisan "$(state_get '.exception_gates[0].outcome.by')"
+  assert_eq null "$(state_get '.exception_gates[0].outcome.close_pending')"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq 4 "$(state_get '.tickets["1"].notes[0].issue')"
+  assert_eq CLOSED "$(jq -r '.state | ascii_upcase' "$FAKE_GH_DIR/issue-4.json")"
 }
 
 test_a_decision_with_no_lock_holder_is_applied_at_once() {

@@ -228,7 +228,14 @@ sweep() {
     case "${req##*/}" in
       # A ruling (lever.sh decide), with the checks it was written under; one
       # that no longer passes them is said once (lever-refused).
-      decide-*) step "$STATE_JQ_DEFS"'
+      decide-*)
+        # Said for the orchestrator, which dispatches the ticket it queues.
+        jq -r --slurpfile r "$req" "$STATE_JQ_DEFS"'
+          $r[0] as $q | if [decide_refusal($q.decision; $q.record)] != [] then empty
+          else ([.decisions[] | select(.id == $q.decision)] | first) as $dec
+          | "decision \($q.decision) answered by \($q.record.by): \($q.record.choice)"
+            + (if $q.record.choice == "retry" and requeues_ticket($dec) then "; #\($dec.ticket) is queued, dispatch it again" else "" end) end' "$tmp"
+        step "$STATE_JQ_DEFS"'
         $r[0] as $q
         | [decide_refusal($q.decision; $q.record)] as $no
         | if $no == [] then apply_decision($q.decision; $q.record; $now)
@@ -434,6 +441,27 @@ sweep() {
         | .costs.total_usd = (.costs.workers_usd + .costs.orchestrator_usd)'
 }
 
+# close_answered_gates: the tracker side of a retry ruled on a decision that
+# had an exception gate (#920): comment and close its issue. One that fails is
+# said on stderr and tried again at the next sweep.
+close_answered_gates() {
+  local file="" repo="" issue="" body=""
+  file=$(state_file "$RUN_DIR")
+  grep -q '"close_pending": *true' "$file" || return 0
+  repo=$(jq -r .repo "$file")
+  for issue in $(jq -r '(.exception_gates // [])[] | select(.outcome.close_pending == true) | .issue' "$file"); do
+    body=$(jq -r --argjson i "$issue" '.exception_gates[] | select(.issue == $i)
+      | "Retry with notes, by \(.outcome.by): #\(.ticket) goes to a fresh worker with one more attempt.\n> \(.outcome.notes)"' "$file")
+    if printf '%s\n' "$body" | gh issue comment "$issue" -R "$repo" --body-file - >/dev/null \
+      && gh issue close "$issue" -R "$repo" >/dev/null; then
+      state_with_lock "$RUN_DIR" state_apply "$RUN_DIR" \
+        '.exception_gates |= map(if .issue == $i then del(.outcome.close_pending) else . end)' --argjson i "$issue"
+    else
+      echo "sweep.sh: could not close exception gate #$issue; tried again at the next sweep" >&2
+    fi
+  done
+}
+
 # A failed attempt taken back by the repair: its failure entries move to
 # tickets.<t>.repaired, the attempt it used is given back (extra_attempts, as
 # a retry grants one), its cost is recorded (the result file's own first, as
@@ -589,6 +617,7 @@ state_with_lock "$RUN_DIR" sweep
 "$SCRIPT_DIR/tracker.sh" board-retry --run-dir "$RUN_DIR" >&2 || echo "sweep.sh: the board retry failed; the next sweep tries again" >&2
 # Pushed ticket branches whose tickets are done, and deletes that failed (#211).
 "$SCRIPT_DIR/pushed.sh" prune "$RUN_DIR" >&2 || echo "sweep.sh: pruning the pushed branches failed; the next sweep tries again" >&2
+close_answered_gates
 # Open decisions verifiers named (#230): filed split, once.
 file_verifier_open_decisions
 if [ "$GUARD" -eq 1 ]; then

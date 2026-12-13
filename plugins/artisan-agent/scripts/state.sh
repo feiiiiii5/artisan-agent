@@ -232,8 +232,8 @@ cmd_decide() {
 
 decision_needs_note() { # run_dir id
   [ -f "$(state_file "$1")" ] || return 1
-  jq -e --argjson id "$2" "$STATE_JQ_DEFS"'. as $s | any(.decisions[]; .id == $id and .status == "waiting"
-    and (.kind == "base-red" or (ticket_exception and $s.tickets[.ticket].status == "blocked")))' \
+  jq -e --argjson id "$2" "$STATE_JQ_DEFS"'. as $s | any(.decisions[] | select(.id == $id and .status == "waiting"); . as $dec
+    | $s | retry_needs_note($dec))' \
     "$(state_file "$1")" >/dev/null 2>&1
 }
 
