@@ -254,7 +254,8 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/headless-lib.sh
 . "$SCRIPT_DIR/lib/headless-lib.sh"
 # The judgment needs no tool: its prompt holds the diff, the ticket and the
-# index, so it has no tool to use (--tools "" below).
+# index, so --tools "" below removes them all, and Read
+# here only fills headless_args' allowlist.
 headless_args Read
 RISK_MODEL=claude-sonnet-5-5
 RISK_BUDGET_USD=0.25

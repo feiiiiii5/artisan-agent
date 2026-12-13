@@ -124,7 +124,7 @@ Each ticket's cost is logged in the state file: the worker's and verifier's sess
 
 ## The ticket's comment
 
-`evidence.sh comment <run> <t>` prints it from the state file; `wave.sh close` posts it on the ticket before closing, and `verify.sh judge` posts it on a ticket that failed. (A ticket whose verifier failed twice has no contract to post; its decision says why.) Top to bottom: the verdict line and the merge; a table of criteria (met, evidence); the suite, diff stats and cost against the estimate; what the worker (and the verifier) was unsure of; a table of the decisions made alone; the verifier's notes; then the contract itself as JSON, folded, so the tracker holds exactly what the state file holds.
+`evidence.sh comment <run> <t>` prints it from the state file; `wave.sh close` posts it on the ticket before closing, and `verify.sh judge` posts it on a ticket that failed. (A ticket whose verifier failed twice has no contract to post; its decision says why.) Top to bottom: the verdict line and the merge; a table of criteria (met, evidence); the suite, the change risk (its level and reason, when the step ran), diff stats and cost against the estimate; what the worker (and the verifier) was unsure of; a table of the decisions made alone; the verifier's notes; then the contract itself as JSON, folded, so the tracker holds exactly what the state file holds.
 
 ## The wave digest
 
