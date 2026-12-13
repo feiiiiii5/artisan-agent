@@ -1360,6 +1360,18 @@ test_v_the_verifier_judges_the_change_risk_runs_its_extra_tests_and_records_them
   assert_eq 0.03 "$(state_get '.tickets["1"].attempt_costs["verify.1.risk"]')" "the judgment's cost is the verifier's"
 }
 
+test_v_a_judgment_that_hits_its_budget_shows_in_the_evidence_report() { # #889
+  setup_wave
+  risk_project '{"risk": "low", "reason": "never read", "tests": []}'
+  printf '#!/bin/sh\ncat >/dev/null\necho '"'"'{"type": "result", "subtype": "error_max_budget_usd", "is_error": true, "total_cost_usd": 0.26}'"'"'\nexit 1\n' \
+    >"$TEST_TMPDIR/judge-bin/claude"
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq 'medium|budget' "$(state_get '.tickets["1"].evidence.risk | [.risk, .reason] | join("|")')"
+  assert_contains "$("$SCRIPTS/evidence.sh" comment "$RUN_DIR" 1)" "- **Change risk:** medium: budget"
+}
+
 test_v_a_red_extra_test_fails_every_criterion() {
   setup_wave
   risk_project '{"risk": "medium", "reason": "touches the greeting", "tests": ["tests/red.test.sh"]}'
