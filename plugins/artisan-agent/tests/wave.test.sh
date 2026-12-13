@@ -175,7 +175,11 @@ S="$SCRIPTS"
 R="\$ARTISAN_RUN_DIR"
 inflight() { jq '[.tickets[] | select(.status == "in_flight")] | length' "\$R/state.json"; }
 # SNAP_DIR: keep a copy of the run status file after each step (#192).
-snap() { [ -z "\${SNAP_DIR:-}" ] || cp "\$R/status.json" "\$SNAP_DIR/\$(ls "\$SNAP_DIR" | wc -l | tr -d ' ').\$1.json"; }
+# With a fake clock (lib.sh), the wall clock steps back after each copy (#872).
+snap() {
+  [ -z "\${SNAP_DIR:-}" ] || cp "\$R/status.json" "\$SNAP_DIR/\$(ls "\$SNAP_DIR" | wc -l | tr -d ' ').\$1.json"
+  [ -z "\${FAKE_CLOCK_STEP_BACK:-}" ] || "\$FAKE_CLOCK_STEP_BACK"
+}
 # A fresh verifier per returned ticket; only its one-line verdict is read.
 verify() {
   local rc=
@@ -1519,6 +1523,7 @@ test_the_run_status_file_says_what_status_says_through_a_fake_claude_run() {
   setup_wave
   export SNAP_DIR="$TEST_TMPDIR/snaps" CLAUDE_CODE_SESSION_ID=chat-session-1
   mkdir -p "$SNAP_DIR"
+  fake_clock
   "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
   assert_status_json_matches "before the wave"
   assert_eq "$CHAT $CHAT" "$(jq -r '"\(.owner.chat_pid) \(.owner.lock_pid)"' "$RUN_DIR/status.json")"

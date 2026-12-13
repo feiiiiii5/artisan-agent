@@ -302,11 +302,12 @@ state_write() {
   file=$(state_file "$run_dir")
   tmp=$(state_tmp "$run_dir")
   state_status_inputs "$run_dir"
+  state_status_prev_at "$run_dir"
   local prog='def __state_ok: type == "object" and .schema_version == $__state_v;
     if $__state_mode != "apply" or __state_ok then ('"$filter"'
       ) | if __state_ok
           then (try (. as $__st | ($__st_lock) as $lock | ($__st_runners) as $runners
-                 | ($__st_now) as $now | $__st | ('"$STATE_TITLE_JQ_DEFS$STATE_STATUS_JQ"'
+                 | ($__st_now) as $now | ($__st_prev_at) as $prev_at | $__st | ('"$STATE_TITLE_JQ_DEFS$STATE_STATUS_JQ"'
                  ) | tojson) catch "") + "\n" + __state_pp("")
           else "" | halt_error(98) end
     else "" | halt_error(97) end'
@@ -316,10 +317,12 @@ state_write() {
     IFS= read -r -d '' in <"$input" || true
     err=$(jq -r --argjson __state_v "$ARTISAN_STATE_SCHEMA_VERSION" --arg __state_mode "$mode" \
       --argjson __st_lock "$STATE_ST_LOCK" --argjson __st_runners "[$STATE_ST_RUNNERS]" --argjson __st_now "$(state_now)" \
+      --argjson __st_prev_at "$STATE_ST_PREV_AT" \
       "$@" "$STATE_JQ_DEFS$STATE_PP_JQ$prog" 2>&1 >"$tmp" <<<"$in") || rc=$?
   else
     err=$(jq -r --argjson __state_v "$ARTISAN_STATE_SCHEMA_VERSION" --arg __state_mode "$mode" \
       --argjson __st_lock "$STATE_ST_LOCK" --argjson __st_runners "[$STATE_ST_RUNNERS]" --argjson __st_now "$(state_now)" \
+      --argjson __st_prev_at "$STATE_ST_PREV_AT" \
       "$@" "$STATE_JQ_DEFS$STATE_PP_JQ$prog" "$input" 2>&1 >"$tmp") || rc=$?
   fi
   # The output: the status line (empty when it can't be made), then the
@@ -964,7 +967,7 @@ STATE_STATUS_JQ='
   | {v: 1, run: .run_id, repo: .repo, plan: ($t.title + $t.more), wave: $w, waves: $ws,
      counts: $c, cost_usd: ($cost | r2), budget_usd: $budget,
      next: $n.next, waiting_on_artisan: ([.decisions[] | select(.status == "waiting")] | length),
-     last_event: ($e.event // null), last_event_at: ($e.at // $now),
+     last_event: ($e.event // null), last_event_at: ([$e.at // $now, $prev_at] | max),
      owner: {chat_pid: (if $in_wave then ($o.chat_pid // null) else $lock end),
              chat_session: (.chat_session // null), lock_pid: $lock},
      text: ($head + $counts + $tail)}
@@ -990,7 +993,9 @@ state_status_write() {
   file=$(state_file "$run_dir")
   [ -f "$file" ] || return 0
   state_status_inputs "$@"
+  state_status_prev_at "$run_dir"
   new=$(jq -c --argjson lock "$STATE_ST_LOCK" --argjson runners "[$STATE_ST_RUNNERS]" --argjson now "$(state_now)" \
+    --argjson prev_at "$STATE_ST_PREV_AT" \
     "$STATE_JQ_DEFS$STATE_TITLE_JQ_DEFS$STATE_STATUS_JQ" "$file" 2>/dev/null) || return 0
   state_status_put "$run_dir" "$new"$'\n'
 }
@@ -1017,6 +1022,20 @@ state_status_inputs() {
   state_is_uint "$holder" || holder=null
   STATE_ST_LOCK=$holder
   STATE_ST_RUNNERS=${runners#,}
+}
+
+# state_status_prev_at run_dir: STATE_ST_PREV_AT, the last_event_at status.json
+# holds now (0 without one). The next write never goes below it, so a wall clock
+# stepping back never shows a reader an earlier time (#872). Read by the shell,
+# no process.
+STATE_ST_PREV_AT=0
+state_status_prev_at() {
+  local old="" re='"last_event_at":([0-9]+)'
+  STATE_ST_PREV_AT=0
+  [ -f "$(state_status_path "$1")" ] || return 0
+  IFS= read -r -d '' old <"$(state_status_path "$1")" || true
+  [[ $old =~ $re ]] && STATE_ST_PREV_AT=${BASH_REMATCH[1]}
+  return 0
 }
 
 # state_status_put run_dir content: status.json gets content, unless it

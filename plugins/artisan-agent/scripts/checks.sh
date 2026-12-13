@@ -144,6 +144,7 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/priority-lib.sh
 . "$SCRIPT_DIR/lib/priority-lib.sh"
+. "$SCRIPT_DIR/lib/clock-lib.sh"
 
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 die() { printf 'checks.sh: %s\n' "$*" >&2; exit 1; }
@@ -548,9 +549,9 @@ EOF
     fi
     i=$((i + 1))
     rc=0
-    t0=$SECONDS
+    t0=$(clock_now)
     (cd "$IN" && priority_run sh -c "$cmd") >"$tmp" 2>&1 </dev/null || rc=$?
-    took=$((SECONDS - t0))
+    took=$(clock_since "$t0")
     last=$(awk 'NF { l = $0 } END { print l }' "$tmp" | cut -c1-200)
     local log=
     if [ -n "$logs" ]; then cp "$tmp" "$logs/$i.log"; log="$logs/$i.log"; fi
