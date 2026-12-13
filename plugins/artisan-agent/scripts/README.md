@@ -73,6 +73,7 @@ All paths are inside `.artisan-agent/runs/<run-id>/`. `<t>` is the ticket, `<n>`
 | `merges/<t>.<n>.g<k>.gate.pid`, `.gate.log`; `merges/<t>.<n>.suite.log` | the gate's runner; the local suite | the runner's pid and log; the suite's output |
 | `workers/<t>.<n>/runner.pid` | runner | the runner's PID, for the sweep |
 | `workers/<t>.<n>/session.pgid` | runner | the session's process group id: the sweep keeps the ticket in flight while any process of the group lives, even after the runner is gone (#792) |
+| `workers/<t>.<n>/stop-hook.refusals`, `stop-hook.gave-up` | a worker's Stop hook (`worker-stop-hook.sh`) | the count of stops it refused; `gave-up` holds that count once it let the session end without a result file, and the sweep names the hook in the failure reason (#902) |
 | `workers/<t>.<n>/output.json` | the runner | the stream's final `result` event (what `--output-format json` printed), including its result text |
 | `workers/<t>.<n>/stream.jsonl` | `claude --output-format stream-json --verbose` | the session's whole event stream |
 | `workers/<t>.<n>/usage.json` | the runner | the latest `rate_limit_event`, per window, with the time the runner received it (the usage guard reads it); `rate_limits: null` and `no_plan_windows: true` when the events carry no five-hour or seven-day window (an account with no plan windows, #251) |

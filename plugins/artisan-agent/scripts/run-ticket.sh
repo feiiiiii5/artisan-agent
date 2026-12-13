@@ -40,7 +40,8 @@
 #                                 final result event), stream.jsonl (its whole
 #                                 stream), usage.json (latest rate-limit
 #                                 reading, or no plan windows), stderr.log,
-#                                 runner.log
+#                                 runner.log, and a worker's
+#                                 stop-hook.refusals and stop-hook.gave-up
 #
 # A ticket's attempt is refused if its worker folder already exists; pass
 # --attempt for a retry. The run folder must hold a state file (an approved
