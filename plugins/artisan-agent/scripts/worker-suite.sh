@@ -124,6 +124,8 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/lib/remote-suite-lib.sh"
 # shellcheck source=lib/floor-lib.sh
 . "$SCRIPT_DIR/lib/floor-lib.sh"
+# shellcheck source=lib/suite-mark-lib.sh
+. "$SCRIPT_DIR/lib/suite-mark-lib.sh"
 
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 die() { printf 'worker-suite.sh: %s\n' "$*" >&2; exit 1; }
@@ -286,6 +288,7 @@ cmd_run() {
     started=$(date +%s)
     { read -r setup; read -r setup_secs; } < <(setup_settings)
     [ "$default_suite" = 0 ] || shadow_collect "$host"
+    [ "$selected" = 1 ] || suite_mark
     remote_suite "$host" "$DIR" "$sha" "$cmd" "$log" "$setup" "$setup_secs" "$limit" || rc=$?
     unset ARTISAN_COLLECT_DIR ARTISAN_COLLECT_GLOB
     case "$rc" in

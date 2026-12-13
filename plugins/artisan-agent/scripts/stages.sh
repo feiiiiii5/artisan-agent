@@ -179,6 +179,67 @@ tool_failures() { # run-dir
     | group_by(.t) | map({key: .[0].t, value: (map(.n) | add)}) | from_entries' "${files[@]}" 2>/dev/null || echo '{}'
 }
 
+# The "Slow" section (#907): why the run is slow, a line per cause; nothing
+# when nothing is. Failed attempts with one cause share a line. A worker's
+# suite run is listed past SLOW_SUITE_SECONDS, an urgent ticket once queued
+# past SLOW_URGENT_SECONDS: the orchestrator's longest wait between two sweeps
+# (wait-any.sh --timeout 570).
+SLOW_SUITE_SECONDS=600
+SLOW_URGENT_SECONDS=570
+
+# shellcheck disable=SC2016
+SLOW_JQ='
+  def cause:
+    (.reason // "no reason recorded") as $r
+    | if $r == "past deadline; stopped" then "deadline"
+      elif ($r | test("without a result")) then "no result"
+      elif .kind == "ci" then
+        [.ci.failing_tests.tests[]? | [.where, .name] | map(select(. != null)) | join(" ")] as $n
+        | if ($n | length) == 0 then "red suite with 0 failed tests named"
+          else "red suite (\($n | unique | join(", ")))" end
+      else $r | split("\n")[0] end;
+  . as $s
+  | [.plan.scope[] | tostring] as $scope
+  | ([$scope[] as $t | $s.tickets[$t].failures[]? | {t: $t, attempt, cause: cause}]
+     | reduce .[] as $f ([]; (map(.cause) | index($f.cause)) as $i
+         | if $i == null then . + [{cause: $f.cause, of: [$f]}] else .[$i].of += [$f] end)
+     | .[] | "failed, \(.cause): " + (.of | map("#\(.t) (attempt \(.attempt))") | join(", "))),
+    ([$scope[] as $t
+      | select(any($s.tickets[$t].verifications[]?; (.reason // "") | test("failed deadline"))) | "#\($t)"]
+     | select(length > 0) | "verifier stopped at its deadline: " + join(", ")),
+    ($suites[] | ($s.tickets[.ticket] // {}) as $k
+     | select($k.status == "in_flight" and $k.attempts == .attempt and $now - .started > $suite_after)
+     | "full suite running: #\(.ticket) for \(($now - .started) / 60 | floor)m"),
+    ($scope[] as $t | $view[0].tickets[$t] as $v
+     | select($s.tickets[$t].urgent == true and $v.stage == "queued" and $now - $v.since > $urgent_after)
+     | "urgent, not dispatched: #\($t) for \($v.minutes)m"),
+    ($requests[] | (.ticket | tostring) as $t
+     | select(($scope | index($t)) == null and .at != null and $now - .at > $urgent_after)
+     | "urgent, not dispatched: #\($t) for \(($now - .at) / 60 | floor)m")'
+
+# The suite runs going on now, from the marks their runs keep in the run folder
+# (lib/suite-mark-lib.sh): a {ticket, attempt, started} line each. A mark whose
+# process is gone is left out.
+running_suites() { # run-dir
+  local f= started= pid= name=
+  for f in "$1"/suite-running/*.*; do
+    [ -f "$f" ] && read -r started pid <"$f" || continue
+    kill -0 "$pid" 2>/dev/null || continue
+    name=${f##*/}
+    jq -nc --arg t "${name%.*}" --argjson n "${name##*.}" --argjson s "$started" \
+      '{ticket: $t, attempt: $n, started: $s}'
+  done
+}
+
+slow_lines() { # run-dir view-json
+  local f= files=()
+  for f in "$1"/levers/urgent-*.json; do [ -f "$f" ] && files+=("$f"); done
+  jq -r --argjson now "$(state_now)" --slurpfile view <(printf '%s' "$2") \
+    --slurpfile suites <(running_suites "$1") --slurpfile requests <(cat ${files[@]+"${files[@]}"} </dev/null) \
+    --argjson suite_after "$SLOW_SUITE_SECONDS" --argjson urgent_after "$SLOW_URGENT_SECONDS" \
+    "$SLOW_JQ" "$1/state.json"
+}
+
 view_json() { # run-dir
   local file="$1/state.json"
   [ -f "$file" ] || { echo "stages.sh: no state file at $file" >&2; exit 4; }
@@ -204,6 +265,8 @@ case "$cmd" in
     jq -r "$LABEL_JQ"'.tickets | to_entries | select(length > 0)
       | "", "| Ticket | Stage | Minutes | Waits on | Tool failures |", "|---|---|---|---|---|",
         (.[] | "| #\(.key) | \(.value.stage | stage_name) | \(.value.minutes) | \(.value.waits_on) | \(.value.tool_failures) |")' <<<"$view"
+    slow=$(slow_lines "$run_dir" "$view")
+    [ -z "$slow" ] || printf '\nSlow:\n%s\n' "$(sed 's/^/- /' <<<"$slow")"
     ;;
   *) usage ;;
 esac

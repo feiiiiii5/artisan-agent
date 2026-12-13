@@ -80,6 +80,8 @@ die() { printf 'worker-ci.sh: %s\n' "$*" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
 # shellcheck source=lib/floor-lib.sh
 . "$SCRIPT_DIR/lib/floor-lib.sh"
+# shellcheck source=lib/suite-mark-lib.sh
+. "$SCRIPT_DIR/lib/suite-mark-lib.sh"
 . "$SCRIPT_DIR/lib/ci-job-times.sh"
 
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -175,6 +177,7 @@ cmd_run() {
   fi
 
   started=$(now_iso)
+  [ "$selection" != null ] || suite_mark
   if [ -n "$wait_run" ]; then
     # Waiting on a run an earlier call dispatched: no push, no new dispatch.
     id=$wait_run

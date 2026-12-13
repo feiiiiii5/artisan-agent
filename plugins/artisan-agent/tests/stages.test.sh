@@ -134,3 +134,76 @@ test_wave_status_and_report_carry_the_stage_view() {
   out=$(ARTISAN_NOW=4000 "$SCRIPTS/wave.sh" report "$RUN_DIR" 2>/dev/null)
   assert_eq "Time by stage: queued 10m, building 40m" "$(jq -r '.stages.summary' <<<"$out")"
 }
+
+# The "Slow" section (#907): why the run is slow, without being asked.
+slow() { stages status | sed -n '/^Slow:/,$p'; }
+
+test_two_failed_attempts_that_share_a_reason_are_printed_once_naming_both() {
+  init_run
+  set_state '.tickets["10"].failures = [{attempt: 1, reason: "past deadline; stopped"}]
+    | .tickets["11"].failures = [{attempt: 1, reason: "past deadline; stopped"}]
+    | .tickets["12"].failures = [{attempt: 1, reason: "exited without a result"},
+        {attempt: 2, reason: "worker gone without a result or exit record"}]'
+  assert_eq "Slow:
+- failed, deadline: #10 (attempt 1), #11 (attempt 1)
+- failed, no result: #12 (attempt 1), #12 (attempt 2)" "$(slow)"
+}
+
+test_a_red_suite_is_named_by_its_failing_tests_or_that_it_named_none() {
+  init_run
+  set_state '.tickets["10"].failures = [{attempt: 1, reason: "CI run 1", kind: "ci", ci: {failing_tests: {tests: []}}}]
+    | .tickets["11"].failures = [{attempt: 1, reason: "CI run 2", kind: "ci",
+        ci: {failing_tests: {tests: [{where: "a.test.sh", name: "test_x"}]}}}]'
+  assert_eq "Slow:
+- failed, red suite with 0 failed tests named: #10 (attempt 1)
+- failed, red suite (a.test.sh test_x): #11 (attempt 1)" "$(slow)"
+}
+
+test_verifiers_stopped_at_their_deadline_are_listed() {
+  init_run
+  set_state '.tickets["11"].verifications = [{attempt: 1, verdict: "error", reason: "the verifier ended failed deadline"}]'
+  assert_eq "Slow:
+- verifier stopped at its deadline: #11" "$(slow)"
+}
+
+suite_mark() { # ticket.attempt started pid
+  mkdir -p "$RUN_DIR/suite-running"
+  echo "$2 $3" >"$RUN_DIR/suite-running/$1"
+}
+
+test_a_worker_in_a_full_suite_run_over_ten_minutes_is_listed_with_its_minutes() {
+  init_run
+  set_state '.tickets["10"] += {status: "in_flight", attempts: 1}
+    | .tickets["11"] += {status: "in_flight", attempts: 1}
+    | .tickets["12"] += {status: "in_flight", attempts: 2}'
+  suite_mark 10.1 3160 $$   # 14 minutes
+  suite_mark 11.1 3400 $$   # 10 minutes: not over
+  suite_mark 12.1 1000 $$   # an earlier attempt's
+  assert_eq "Slow:
+- full suite running: #10 for 14m" "$(slow)"
+  suite_mark 10.1 3160 999999999   # its run is gone
+  assert_eq "" "$(slow)"
+}
+
+test_an_urgent_ticket_pending_past_one_sweep_is_listed() {
+  init_run '["10"]'
+  set_state '.events = [{seq: 1, at: 1000, event: "integration"}, {seq: 2, at: 3280, event: "work-added", ticket: "10"}]
+    | .tickets["10"].urgent = true'
+  assert_eq "Slow:
+- urgent, not dispatched: #10 for 12m" "$(slow)"
+  set_state '.events[1].at = 3700'
+  assert_eq "" "$(slow)"
+}
+
+test_an_urgent_request_no_sweep_has_taken_in_is_listed() {
+  init_run '["10"]'
+  mkdir -p "$RUN_DIR/levers"
+  echo '{"ticket": "20", "urgent": true, "at": 3280}' >"$RUN_DIR/levers/urgent-20.json"
+  assert_eq "Slow:
+- urgent, not dispatched: #20 for 12m" "$(slow)"
+}
+
+test_with_nothing_slow_there_is_no_section() {
+  init_run
+  assert_eq "" "$(slow)"
+}

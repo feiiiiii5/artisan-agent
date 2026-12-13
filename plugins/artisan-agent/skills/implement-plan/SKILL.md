@@ -121,6 +121,8 @@ ARTISAN_WRITER_PID=… ${CLAUDE_PLUGIN_ROOT}/scripts/wave.sh status <run folder>
 
 Every wave report lists the tickets filed during the wave, number and title (see step 7).
 
+When `status` ends with a `Slow:` section (failed attempts by cause, verifiers stopped at their deadline, long full-suite runs, urgent tickets still waiting), relay it in the wave report, one line per cause, without being asked. With no section, say nothing about speed.
+
 **Findings first.** When the wait returned `finding from …` or `question from …` lines, relay each to the Artisan in one line before anything else, whatever `next:` says: who found it, its title and why, a question naming its ticket for the Decision chat. Ask the Artisan nothing about it: relaying pauses nothing, and the wave carries on.
 
 The first line is the orchestrator's state from its exit record (`running`, `completed`, or `failed`/`not-completed` with a reason), the second is what to do next, then a ticket table. Once the orchestrator has ended, `status` takes the lock back for you and runs the reconciler (git, the sweep, the tracker) before printing. Notices are a convenience that may wake you sooner; nothing depends on them, and messaging can be off entirely.
