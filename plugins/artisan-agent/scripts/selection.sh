@@ -102,7 +102,8 @@
 # failed), misses, unattributed. Exit status as for the others.
 #
 # A test file is a tracked file whose name matches *.test.*, *.spec.*,
-# *_test.*, *_spec.* or test_*.*.
+# *_test.*, *_spec.* or test_*.*. A file under a fixtures/ folder is never one:
+# it is in no floor, index or selection, and the tests that name it are.
 #
 # Exit status: 0 ok, 1 not in a git repo or an unknown REF, 2 bad usage.
 
@@ -119,10 +120,12 @@ changed=
 tests=
 floor_file=
 
-# present: the lines of stdin that name a file in the working tree.
+# present: the lines of stdin that name a file in the working tree, less any
+# under a fixtures/ folder: a fixture is a test's input, not a test (#877).
 present() {
   local f=
   while IFS= read -r f; do
+    case "/$f" in */fixtures/*) continue ;; esac
     if [ -f "$f" ]; then printf '%s\n' "$f"; fi
   done
 }
