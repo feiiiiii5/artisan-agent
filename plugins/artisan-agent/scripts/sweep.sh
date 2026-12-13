@@ -234,7 +234,7 @@ sweep() {
           $r[0] as $q | if [decide_refusal($q.decision; $q.record)] != [] then empty
           else ([.decisions[] | select(.id == $q.decision)] | first) as $dec
           | "decision \($q.decision) answered by \($q.record.by): \($q.record.choice)"
-            + (if $q.record.choice == "retry" and requeues_ticket($dec) then "; #\($dec.ticket) is queued, dispatch it again" else "" end) end' "$tmp"
+            + (if (takes_ruling($dec) and (waits_on_question($dec.ticket) | not)) or ($q.record.choice == "retry" and requeues_ticket($dec)) then "; #\($dec.ticket) is queued, dispatch it again" else "" end) end' "$tmp"
         step "$STATE_JQ_DEFS"'
         $r[0] as $q
         | [decide_refusal($q.decision; $q.record)] as $no

@@ -33,4 +33,4 @@ A finding whose `blocks` is empty, missing or null is listed once with `target` 
 
 ## Design stops
 
-The sweep reads a blocked result with a `design_question`: the ticket stays `blocked`, a `design` decision (the question and recommendation) is queued for the Artisan, and `lessons` gets a `slicing` lesson (a ticket that needed design from another is a slicing fault, for the retro). The orchestrator posts the question on the ticket and does not retry it. Nobody negotiates the answer between workers.
+The sweep reads a blocked result with a `design_question`: the ticket stays `blocked`, a `design` decision (the question and recommendation) is queued for the Artisan, and `lessons` gets a `slicing` lesson (a ticket that needed design from another is a slicing fault, for the retro). The orchestrator posts the question on the ticket and does not retry it; the Artisan's answer (`lever.sh decide`) queues it again with the ruling (`references/run-levers.md`, "Deciding"). Nobody negotiates the answer between workers.
