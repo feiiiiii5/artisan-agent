@@ -106,7 +106,7 @@ A session that outlives its killed runner is `running`, not `vanished` (#805): `
 
 `permission_denials` counts the tool calls the session was denied, from its final result event (the calls themselves are in `output.json`). Every headless session starts with `lib/headless-lib.sh`'s `headless_args`: `--permission-mode dontAsk` and its allowlist, so a tool outside the allowlist is denied at once and never waits on a prompt, whichever `claude` is on PATH (#187). The retro's two other headless steps, `upstream-check.sh run` and `model-prices.sh fetch`, start the same way with allowlists of their own and report a denial in the error when the agent wrote no answer (#214). `model-prices.sh fetch` grants exactly the prices file, its answer file (each by its absolute `//` path) and the pricing page's hosts, and says "price check failed" with each denied call (`headless_denied_calls`) when the agent gave no usable answer (#245). `tests/headless-args.test.sh` fails if any script launches `claude -p` without `headless_args` (the setup hook probe is the one listed exception).
 
-**Trims on the capped helper steps** (#889, #975). A step that doesn't work in the project starts with `headless_trimmed_args`: `headless_args` plus `--strict-mcp-config`, so it pays for no configured MCP server. The orchestrator, workers and verifier keep `headless_args`, since they may need the project's servers. The other trims are per step:
+**Trims on the capped helper steps** (#889, #975). A helper step, which needs none of the project's MCP servers, starts with `headless_trimmed_args`: `headless_args` plus `--strict-mcp-config`, so it pays for no configured MCP server. The orchestrator, workers and verifier keep `headless_args`, since they may need the project's servers. The other trims are per step:
 
 | Step | `--strict-mcp-config` | Prompt caching | Slash commands | Tools |
 |---|---|---|---|---|
@@ -114,7 +114,7 @@ A session that outlives its killed runner is `running`, not `vanished` (#805): `
 | Advisory review (`end-gate.sh`) | yes | on: several turns | kept: it runs a skill | its allowlist: `Skill`, file reads, `git` |
 | Price check (`model-prices.sh fetch`) | yes | on: several turns | kept | its allowlist: the prices file, the answer file, `WebFetch` on the pricing hosts |
 | Upstream judge (`upstream-check.sh run`) | yes | on: several turns | kept | its allowlist: file reads, `Write`, `diff`; no web tool |
-| Retro preparer (`retro.sh prepare`) | yes | on: several turns | kept | its allowlist: reads, writes, `git` and `gh` reads |
+| Retro preparer (`retro.sh prepare`) | yes | on: several turns | kept | its allowlist: reads, writes, `python3 -I`, `jq`, `git` and `gh` reads |
 
 Caching stays on where a session takes several turns, because each turn after the first reads the earlier ones from the cache.
 

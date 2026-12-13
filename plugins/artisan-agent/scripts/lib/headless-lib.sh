@@ -26,7 +26,8 @@ headless_args() {
 # headless_trimmed_args tools: headless_args plus the trim every capped helper
 # step takes (#975): --strict-mcp-config, so the session loads no MCP server
 # (none of these steps passes --mcp-config). The orchestrator, workers and
-# verifier don't use it: they work in the project, whose servers they may need.
+# verifier don't use it: they build and check the project, and may need its
+# servers.
 # Prompt caching and slash commands are the caller's to trim: caching pays off
 # in a session of several turns, and a step that runs a skill needs both.
 headless_trimmed_args() {
