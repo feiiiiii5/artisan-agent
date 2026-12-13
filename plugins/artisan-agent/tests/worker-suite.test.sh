@@ -511,6 +511,30 @@ test_ws_a_red_ledgered_check_runs_again_and_a_green_one_does_not() {
   [ ! -e "$TEST_TMPDIR/ran" ] || fail "the green ledgered check ran a second time"
 }
 
+test_ws_a_failed_ledger_lookup_says_so_and_runs_the_check() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  mkdir -p "$ARTISAN_RUN_DIR/ledger"
+  # an entry that is no JSON makes checks.sh ledger fail
+  echo 'not json' >"$ARTISAN_RUN_DIR/ledger/zzz.json"
+  ws_run
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "worker-suite.sh: ledger lookup failed for ./suite.sh"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the check did not run: $OUT $(cat "$TEST_TMPDIR/ws.err")"
+}
+
+test_ws_each_failed_lookup_of_several_checks_is_said_a_ci_only_one_included() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `echo e2e ok`: proven to fail on 2026-11-22, breaking: y (needs: ci)\n' >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "two checks, one for CI"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  mkdir -p "$ARTISAN_RUN_DIR/ledger"
+  echo 'not json' >"$ARTISAN_RUN_DIR/ledger/zzz.json"
+  ws_run
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "ledger lookup failed for ./suite.sh"
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "ledger lookup failed for echo e2e ok"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the suite did not run: $OUT $(cat "$TEST_TMPDIR/ws.err")"
+}
+
 test_ws_a_flaky_red_suite_runs_again_on_the_same_tree() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
   printf '# Standards\n\n## Checks\n\n- `test ! -e %s/flaky && ./suite.sh`: proven to fail on 2026-11-22, breaking: x\n' "$TEST_TMPDIR" >"$W/CODING_STANDARDS.md"
@@ -1105,4 +1129,31 @@ test_ws_ci_a_ci_only_check_gets_the_full_suite_not_the_floor() {
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_eq "none true null" "$(dispatched_tests) $(jq -r '"\(.ci_run.full) \(.ci_run.selection)"' <<<"$OUT")"
   assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "CI-only"
+}
+
+# While a worker's suite runs, the run folder says so (#907): wave.sh status
+# lists a run that has gone on too long.
+as_worker() {
+  export ARTISAN_ROLE=worker ARTISAN_RUN_DIR="$TEST_TMPDIR/run" ARTISAN_RESULT_FILE="$TEST_TMPDIR/run/results/10.2.result.json"
+  mkdir -p "$ARTISAN_RUN_DIR"
+}
+marks() { ls "$TEST_TMPDIR/run/suite-running" 2>/dev/null; }
+
+test_ws_a_workers_suite_run_is_marked_in_the_run_folder_while_it_runs() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1; as_worker
+  ws_run --command "cat '$TEST_TMPDIR'/run/suite-running/10.2 >'$TEST_TMPDIR/seen'"
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  grep -Eq '^[0-9]+ [0-9]+$' "$TEST_TMPDIR/seen" || fail "no start and pid in the mark: $(cat "$TEST_TMPDIR/seen")"
+  assert_eq "" "$(marks)" "the mark goes with the run"
+}
+
+test_ws_a_workers_suite_run_on_ci_is_marked_while_it_runs() {
+  setup_project; gate_workflow; as_worker
+  git -C "$TEST_TMPDIR/origin.git" branch -q -D agent/1   # so the push runs the hook
+  printf '#!/bin/sh\nls %s/run/suite-running >%s/seen\n' "$TEST_TMPDIR" "$TEST_TMPDIR" >"$TEST_TMPDIR/origin.git/hooks/pre-receive"
+  chmod +x "$TEST_TMPDIR/origin.git/hooks/pre-receive"
+  ws_default --repo local/sample
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq 10.2 "$(cat "$TEST_TMPDIR/seen")"
+  assert_eq "" "$(marks)" "the mark goes with the run"
 }

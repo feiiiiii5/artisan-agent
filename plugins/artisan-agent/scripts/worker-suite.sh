@@ -124,6 +124,8 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/lib/remote-suite-lib.sh"
 # shellcheck source=lib/floor-lib.sh
 . "$SCRIPT_DIR/lib/floor-lib.sh"
+# shellcheck source=lib/suite-mark-lib.sh
+. "$SCRIPT_DIR/lib/suite-mark-lib.sh"
 
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 die() { printf 'worker-suite.sh: %s\n' "$*" >&2; exit 1; }
@@ -295,6 +297,7 @@ cmd_run() {
     started=$(date +%s)
     { read -r setup; read -r setup_secs; } < <(setup_settings)
     [ "$default_suite" = 0 ] || shadow_collect "$host"
+    [ "$selected" = 1 ] || suite_mark
     remote_suite "$host" "$DIR" "$sha" "$cmd" "$log" "$setup" "$setup_secs" "$limit" || rc=$?
     unset ARTISAN_COLLECT_DIR ARTISAN_COLLECT_GLOB
     case "$rc" in
@@ -431,13 +434,17 @@ timed_out() {
 # A check whose newest entry is red counts as missing, so it runs again: a
 # flaky failure can be rerun on the same tree (#723). RED keeps those red
 # entries, for a check the host then leaves out (keep_red_left_out).
+# A lookup that fails says so on stderr, and its check counts as missing (#974).
 REUSED='[]' MISSING='[]' RED='[]'
 ledger_lookup() {
   local tree="" c="" e=""
   tree=$(git -C "$DIR" rev-parse "$1^{tree}")
   while IFS= read -r c; do
-    e=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" ledger --tree "$tree" --command "$c" 2>/dev/null \
-      | jq -c 'last // empty') || e=
+    if ! e=$(cd "$DIR" && "$SCRIPT_DIR/checks.sh" ledger --tree "$tree" --command "$c" \
+      | jq -c 'last // empty'); then
+      echo "worker-suite.sh: ledger lookup failed for $c: it runs as if it had no entry" >&2
+      e=
+    fi
     if [ -n "$e" ] && jq -e '.passed == true' <<<"$e" >/dev/null; then
       REUSED=$(jq -c --argjson e "$e" '. + [$e]' <<<"$REUSED")
     else

@@ -97,7 +97,11 @@
 #       check is never waited on, so the run can be done with it open).
 #       Last comes the status view (stages.sh status, #710): a "Time by
 #       stage:" line, then each open ticket's stage, the minutes in it, what
-#       it waits on and the tool failures its workers worked around.
+#       it waits on and the tool failures its workers worked around, then,
+#       when anything is slow, a "Slow:" section saying why (#907): failed
+#       attempts, one line per cause naming its tickets; verifiers stopped at
+#       their deadline; workers' suite runs over 10 minutes; urgent tickets
+#       waiting past one sweep. Nothing slow, no section.
 #       "parked" (with a line naming it) means the merge gate
 #       on CI got no verdict ("parked ci: ...", cleared with unpark-ci), or
 #       merging is parked on a red base and nothing else can run ("parked

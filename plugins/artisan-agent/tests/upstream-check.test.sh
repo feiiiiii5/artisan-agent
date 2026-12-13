@@ -127,6 +127,7 @@ stub_claude() {
 out=$(printf '%s' "$*" | sed -n 's/.*Write your answer to: \([^ ]*judgement.json\).*/\1/p' | head -1)
 printf '%s' "$JUDGE_JSON" >"$out"
 printf '%s' "$*" >"$(dirname "$out")/prompt-seen"
+printf '[%s]\n' "$@" >"$(dirname "$out")/args"
 echo '{"result":"done"}'
 S
   chmod +x "$TEST_TMPDIR/claude"
@@ -151,6 +152,11 @@ test_moved_upstream_lists_ports_and_behaviour_changes_and_offers_the_update() {
   # The agent was given the notes from the individual home and the guard's lists.
   assert_contains "$(cat "$TEST_TMPDIR/w/prompt-seen")" "watch triage"
   assert_contains "$(cat "$TEST_TMPDIR/w/prompt-seen")" "grill-with-docs"
+  # Trimmed (#975): no MCP server; its tools are the ones it had.
+  local args=; args=$(cat "$TEST_TMPDIR/w/args")
+  assert_contains "$args" "[--strict-mcp-config]"
+  assert_contains "$args" "[Read,Glob,Grep,Write,Bash(diff:*)]"
+  case "$args" in *"[--tools]"*) fail "built-in tools restricted" ;; esac
   # No ticket is filed for an offer.
   [ ! -e "$FAKE_GH_DIR/issue-2.json" ] || fail "a ticket was filed"
 }
