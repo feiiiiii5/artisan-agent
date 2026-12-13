@@ -253,8 +253,8 @@ cmd_add() { # kind run-dir ticket ...
   mkdir -p "$RUN_DIR/levers"
   req="$RUN_DIR/levers/$kind-$t.json"
   jq -n --arg t "$t" --arg model "$model" --argjson est "$est" --arg title "$title" --arg minutes "$minutes" \
-    --arg files "$files" --arg priority "$priority" --arg by "$by" --arg kind "$kind" --argjson tests "$tests" '
-    {ticket: $t, model: $model, estimate_usd: $est, by: $by, urgent: ($kind == "urgent")}
+    --arg files "$files" --arg priority "$priority" --arg by "$by" --arg kind "$kind" --argjson tests "$tests" --argjson at "$(state_now)" '
+    {at: $at, ticket: $t, model: $model, estimate_usd: $est, by: $by, urgent: ($kind == "urgent")}
     + (if $title == "" then {} else {title: $title} end)
     + (if $minutes == "" then {} else {minutes: ($minutes | tonumber)} end)
     + (if $files == "" then {} else {expected_files: ($files | split(",") | map(select(. != ""))) } end)
