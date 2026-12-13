@@ -48,7 +48,8 @@
 # test still runs, but is printed on a "QUARANTINED <file>: <test> #<issue>:
 # passed|failed" line (its output below when failed) and can't fail the suite;
 # the summary line adds ", N quarantined". A line that isn't an entry, or an
-# entry that names no test in the whole suite (any shard), is a FAIL.
+# entry that names no test in the whole suite (any shard), is a FAIL;
+# --files and --guard skip that second check (#932).
 #
 # Results: a run of this harness's own folder writes each test's file, outcome
 # and seconds as JUnit XML (the format a project's test_results names) to
@@ -376,9 +377,12 @@ EOT
 
 # The quarantine: its bad lines, and entries naming no test in the whole
 # suite (not just this shard), fail the suite before any test result.
+# --files and --guard collect only some tests, so they skip the second
+# check: an entry for a test outside them is not an entry naming no test
+# (#932). A full run still makes it.
 read_quarantine
 failed=$(cat "$resdir/quarantine.bad")
-if [ -s "$resdir/quarantine" ] && [ -z "$files_only" ]; then
+if [ -s "$resdir/quarantine" ] && [ -z "$files_only" ] && [ -z "$guard_only" ]; then
   touch "$resdir/all_labels"
   while IFS="$(printf '\t')" read -r label issue lineno; do
     grep -qxF -- "$label" "$resdir/all_labels" && continue

@@ -126,3 +126,20 @@ test_the_implement_skill_says_not_to_run_the_full_suite_locally() {
   # #376: a full local suite is the slow case; #406 sends it to the suite host.
   assert_contains "$(cat "$PLUGIN_ROOT/skills/implement/SKILL.md")" "Never start the full suite on this machine yourself"
 }
+
+test_guard_accepts_a_quarantine_entry_for_a_test_outside_the_guard_list() { # #932
+  mkdir suite
+  printf 'guard a\n' > suite/guard.txt
+  printf 'test_one() { :; }\n' > suite/a.test.sh
+  printf 'test_two() { :; }\n' > suite/b.test.sh
+  printf 'b: test_two #922 flaky under load\n' > suite/quarantine.txt
+  local out= rc=0
+  out=$("$TESTS_DIR/run.sh" --guard suite 2>&1) || rc=$?
+  assert_eq 0 "$rc" "run.sh --guard: $out"
+  assert_not_contains "$out" "names no test"
+  printf 'b: test_gone #922 flaky under load\n' > suite/quarantine.txt
+  rc=0
+  out=$("$TESTS_DIR/run.sh" suite 2>&1) || rc=$?
+  assert_eq 1 "$rc" "a full run with an entry naming no test: $out"
+  assert_contains "$out" "FAIL quarantine.txt: line 1 names no test"
+}
