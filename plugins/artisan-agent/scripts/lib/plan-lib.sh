@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Shared reading of `plan` issues (resolve-scope.sh, plan-done.sh). Sourced,
-# never run. Needs gh and jq; the caller defines die(). Bash 3.2-safe.
+# Shared reading of `plan` issues (resolve-scope.sh, plan-done.sh,
+# chats.sh). Sourced, never run. Needs gh and jq; the caller defines die(). Bash 3.2-safe.
 
 # plan_members repo plan: the plan's tickets as a JSON array of
 # {number, title, state, found_in} (state lower-case), each once: its sub-issues, then
