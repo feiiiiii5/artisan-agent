@@ -2,6 +2,13 @@
 
 Every release of the `artisan-agent` plugin bumps `version` in `.claude-plugin/plugin.json` (semver) and adds an entry here, newest first. The script tests check that the two agree.
 
+## 0.23.1 (2026-12-13)
+
+Fixes for the verifier and the guard tests, built outside run p867-1212 after they blocked it.
+
+- **Verifier:** on a CI merge gate, a high-risk change runs no full suite in the verifier; the merge gate runs it on CI after the verdict (#934). The verifier's deadline includes the suite's recent duration whenever it may run the full suite, and a verifier stopped at its deadline with no unmet criterion is replaced by a fresh one without charging the ticket an attempt (#893).
+- **Guard tests:** `run.sh --guard` no longer fails on a quarantine entry for a test outside the guard list. A full run still fails an entry that names no test (#932).
+
 ## 0.23.0 (2026-12-12)
 
 Worker and verifier fixes, the CI checklist in `/artisan-agent:ci`, and a one-approval end gate, from run p815-1212.
