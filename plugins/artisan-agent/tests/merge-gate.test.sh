@@ -1134,6 +1134,38 @@ test_mg_reuse_a_run_whose_name_shows_macos_false_runs_the_gate() {
   assert_contains "$(cat "$TEST_TMPDIR/skip.err")" "not reusing run 9100: its name shows macos=false"
 }
 
+# #952: a worker's run that ran a selection is never counted as full, whether
+# its name shows the tests input or leaves it out.
+declare_tests_input() { # [title]
+  setup_reuse "" success "$1"
+  git_quiet -C "$SK_DIR" checkout agent/1
+  sed -i.bak 's/^    inputs:$/    inputs:\n      tests:\n        default: '"''"'/' "$SK_DIR/.github/workflows/ci.yml"
+  rm "$SK_DIR/.github/workflows/ci.yml.bak"
+  git_quiet -C "$SK_DIR" commit -am "tests input"
+  RU_W=$(git -C "$SK_DIR" rev-parse HEAD)
+  jq --arg sha "$RU_W" '.headSha = $sha' "$FAKE_GH_DIR/run-9100.json" >"$FAKE_GH_DIR/run.tmp" && mv "$FAKE_GH_DIR/run.tmp" "$FAKE_GH_DIR/run-9100.json"
+  git_quiet -C "$SK_DIR" checkout -
+  git_quiet -C "$SK_DIR" merge --no-ff --no-edit agent/1
+  SK_SHA=$(git -C "$SK_DIR" rev-parse HEAD)
+}
+
+test_mg_reuse_a_selected_run_is_not_counted_as_full() {
+  local title=""
+  for title in "ci (macos=true, tests=a.test.sh)" "ci (macos=true)"; do
+    rm -rf "$TEST_TMPDIR"/*
+    declare_tests_input "$title"
+    skip_gate --reuse-run 9100 --reuse-sha "$RU_W"
+    dispatched || fail "a run named '$title' was reused"
+    assert_eq null "$(jq -r '.reused // null' <<<"$SK_OUT")" "$title"
+  done
+}
+
+test_mg_reuse_a_run_whose_name_shows_an_empty_tests_input_is_full() {
+  declare_tests_input "ci (macos=true, tests=)"
+  skip_gate --reuse-run 9100 --reuse-sha "$RU_W"
+  assert_eq 9100 "$(jq -r .reused <<<"$SK_OUT")" "$SK_OUT"
+}
+
 test_mg_reuse_a_green_run_of_another_workflow_runs_the_gate() {
   setup_reuse
   jq '.workflowName = "lint.yml"' "$FAKE_GH_DIR/run-9100.json" >"$TEST_TMPDIR/r" && mv "$TEST_TMPDIR/r" "$FAKE_GH_DIR/run-9100.json"

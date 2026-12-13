@@ -34,8 +34,8 @@
 #                              finds the run (find-run) and cancels it (#591).
 #                              Any failure says why on stderr
 #                              The merge gate's parameters (#842): tests=T, the
-#                              test files an all-low batch selected, separated
-#                              by spaces, for a workflow that declares a
+#                              test files an all-low batch (or a worker's
+#                              hand-in, #952) selected, separated by spaces, for a workflow that declares a
 #                              `tests` input. The workflow runs the full suite
 #                              when the input is empty or absent. A gate passes
 #                              it only when param-defaults lists `tests`; a

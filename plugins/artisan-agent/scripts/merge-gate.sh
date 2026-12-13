@@ -463,6 +463,11 @@ reusable_run() {
     || { echo "it is not green for ${w:0:12}"; return 1; }
   params=$(ci run-params "$id") || { echo "$params"; return 1; }
   defaults=$(ci param-defaults "$CI_DIR" "$w") || { echo "$defaults"; return 1; }
+  # A worker's run may be a selection (#952): a workflow that takes tests must
+  # show it, empty, for the run to count as full.
+  if jq -e '.defaults | has("tests")' <<<"$defaults" >/dev/null && ! jq -e 'has("tests")' <<<"$params" >/dev/null; then
+    echo "its name doesn't show tests, which $(jq -r .source <<<"$defaults") declares, so it may have run a selection"; return 1
+  fi
   while IFS=$'\t' read -r key val; do
     [ -n "$key" ] || continue
     def=$(jq -er --arg k "$key" '.defaults | if has($k) then .[$k] else error end' <<<"$defaults" 2>/dev/null) \
