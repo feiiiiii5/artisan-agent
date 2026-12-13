@@ -34,13 +34,14 @@
 #       REMOTE_NO_BUNDLE when the bundle could not be made here (before ssh).
 #       LIMIT, when given, is the whole run's seconds there (#763): the clone,
 #       the setup and CMD together. Past it the setup or CMD is stopped and
-#       the return is 124.
+#       the return is REMOTE_TIMED_OUT; CMD's own 124 stays 124 (#880).
 #
 # Portable to bash 3.2 (macOS) and Linux.
 
 REMOTE_NO_CHECKOUT=86
 REMOTE_NO_BUNDLE=87
 REMOTE_SETUP_FAILED=88
+REMOTE_TIMED_OUT=89
 
 # SUITE_TIMER: perl that runs its command (after the seconds) in a process
 # group of its own and stops the whole group when the seconds are up (exit
@@ -59,33 +60,47 @@ suite_timed_command() {
     "$2" "$q" "$SUITE_TIMER" "$2" "$q"
 }
 
+# suite_marked_command CMD SECONDS: suite_timed_command for CMD that also
+# creates the file $M once CMD exits by itself. The timer's 124 and CMD's own
+# look the same, and the wall clock can't tell them apart (it steps, and the
+# timer doesn't, #880): after a 124, no $M means the timer stopped CMD.
+suite_marked_command() {
+  local q=""
+  q=$(printf '%s' "$1" | sed "s/'/'\\\\''/g")
+  suite_timed_command "sh -c '$q'; s=\$?; : >\"\$M\"; exit \$s" "$2"
+}
+
 # suite_clone_script CMD SETUP SECS [LIMIT]: the shell text run inside the
 # clone: SETUP (if any) under its limit, then CMD. With LIMIT (whole seconds,
 # #763), what is left of it (LIMIT less the seconds since T0, the epoch second
 # the clone started, from the environment) caps SETUP, when less than SECS, and
-# then CMD; stopped there, the script exits 124. Each runs under one timer, never
-# nested: a nested timer's own process group would outlive the outer one.
+# then CMD; stopped there, the script exits REMOTE_TIMED_OUT. Each runs under
+# one timer, never nested: a nested timer's own process group would outlive the
+# outer one.
 suite_clone_script() {
   local cmd="$1" setup="$2" secs="${3:-900}" limit="${4:-}" q="" left=""
   case "$secs" in ''|*[!0-9]*|0) secs=900 ;; esac
   case "$limit" in
     ''|*[!0-9]*) limit="" ;;
-    *) left=$(printf 'R=$((%s - $(date +%%s) + ${T0:-$(date +%%s)})); [ "$R" -gt 0 ] || R=1' "$limit") ;;
+    *) left=$(printf 'R=$((%s - $(date +%%s) + ${T0:-$(date +%%s)})); [ "$R" -gt 0 ] || R=1' "$limit")
+      # beside the clone, so it goes when the clone does
+      printf 'M="${PWD%%/*}/suite-exited"; export M\n' ;;
   esac
   if [ -n "$setup" ]; then
     q=$(printf '%s' "$setup" | sed "s/'/'\\\\''/g")
     printf "S='%s'\n" "$q"
     if [ -n "$limit" ]; then
       printf '%s\nif [ "$R" -lt %s ]; then SL=$R; else SL=%s; fi\n' "$left" "$secs" "$secs"
-      printf '%s || { rc=$?; if [ $rc -eq 124 ] && [ "$SL" -lt %s ]; then echo "setup: stopped at the run'"'"'s limit: \\`$S\\`"; exit 124; fi; if [ $rc -eq 124 ]; then echo "setup: timeout after %ss: \\`$S\\` was killed"; else echo "setup: \\`$S\\` exited $rc"; fi; exit %s; }\n' \
-        "$(suite_timed_command "$setup" '$SL')" "$secs" "$secs" "$REMOTE_SETUP_FAILED"
+      printf 'rm -f "$M"\n%s || { rc=$?; if [ $rc -ne 124 ] || [ -e "$M" ]; then echo "setup: \\`$S\\` exited $rc"; elif [ "$SL" -lt %s ]; then echo "setup: stopped at the run'"'"'s limit: \\`$S\\`"; exit %s; else echo "setup: timeout after %ss: \\`$S\\` was killed"; fi; exit %s; }\n' \
+        "$(suite_marked_command "$setup" '$SL')" "$secs" "$REMOTE_TIMED_OUT" "$secs" "$REMOTE_SETUP_FAILED"
     else
       printf '%s || { rc=$?; if [ $rc -eq 124 ]; then echo "setup: timeout after %ss: \\`$S\\` was killed"; else echo "setup: \\`$S\\` exited $rc"; fi; exit %s; }\n' \
         "$(suite_timed_command "$setup" "$secs")" "$secs" "$REMOTE_SETUP_FAILED"
     fi
   fi
   if [ -z "$limit" ]; then printf '%s\n' "$cmd"; return; fi
-  printf '%s\n%s\n' "$left" "$(suite_timed_command "$cmd" '$R')"
+  printf '%s\nrm -f "$M"\n%s\nrc=$?; [ $rc -ne 124 ] || [ -e "$M" ] || rc=%s; exit $rc\n' \
+    "$left" "$(suite_marked_command "$cmd" '$R')" "$REMOTE_TIMED_OUT"
 }
 
 # shellcheck source=capabilities-lib.sh
