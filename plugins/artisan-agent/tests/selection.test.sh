@@ -380,3 +380,43 @@ test_risk_judges_nothing_with_selection_off_or_no_command() {
   assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "test selection is off"
   [ ! -e "$TEST_TMPDIR/claude.args" ] || fail "judged with selection off"
 }
+
+# add_fixtures: a harness fixture that names run.sh, the test that runs it, and
+# a learned-floor entry and a guard list that name fixtures; committed.
+add_fixtures() {
+  mkdir -p tests/fixtures/harness
+  printf 'echo run\n' >tests/run.sh
+  printf '# run.sh: fails by design\nbash run.sh\nfalse\n' >tests/fixtures/harness/sample.test.sh
+  printf 'guard sample\n' >tests/fixtures/harness/guard.txt
+  printf '# run.sh: the harness, over fixtures/harness/sample.test.sh\nbash tests/run.sh tests/fixtures/harness\n' >tests/harness.test.sh
+  printf 'tests/run.sh tests/fixtures/harness/sample.test.sh\n' >>.artisan-agent/learned-floor.txt
+  git add -A
+  git commit -qm fixtures
+}
+
+test_a_test_file_under_a_fixtures_folder_is_never_in_the_floor() { # #877
+  seed_repo
+  add_fixtures
+  printf 'echo run v2\n' >tests/run.sh
+  git commit -qam change
+  assert_eq "tests/harness.test.sh
+tests/lint.test.sh" "$("$SEL" floor --base main~1)"
+  # A changed fixture selects the test that uses it, not itself.
+  printf '# changed\n' >>tests/fixtures/harness/sample.test.sh
+  git commit -qam fixture
+  assert_eq "tests/harness.test.sh
+tests/lint.test.sh" "$("$SEL" floor --base main~1)"
+}
+
+test_a_fixture_the_judgment_names_is_dropped_from_the_selection() { # #877
+  seed_repo
+  add_fixtures
+  selection_on
+  stub_claude '{"risk": "low", "reason": "one line", "tests": ["tests/fixtures/harness/sample.test.sh", "tests/billing.test.sh"]}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq "tests/billing.test.sh" "$(cat "$TEST_TMPDIR/ran.txt")"
+  assert_eq "tests/billing.test.sh" "$(jq -r '.tests | join(" ")' "$TEST_TMPDIR/risk.json")"
+  assert_not_contains "$(cat "$TEST_TMPDIR/claude.prompt")" "tests/fixtures/harness/sample.test.sh: " "not in the index"
+}
