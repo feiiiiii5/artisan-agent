@@ -526,17 +526,16 @@ test_ws_a_flaky_red_suite_runs_again_on_the_same_tree() {
   [ -e "$TEST_TMPDIR/ran" ] || fail "the suite did not run again after a red entry"
   [ -f "$(jq -r .ledger <<<"$OUT")" ] || fail "the green rerun was not ledgered: $OUT"
   : >"$FAKE_SSH_LOG"; ws_run
-  assert_eq "ledger true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" "the green entry is reused"
+  assert_eq "ledger true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" \
+    "the green entry is reused: $OUT $(cat "$TEST_TMPDIR/ws.err") ledger: $(cat "$ARTISAN_RUN_DIR"/ledger/*.json)"
   assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
 }
 
 # The wall clock steps back (WSL2, about 2s): a run timed across the step
 # would count negative seconds, which checks.sh record refuses, and the green
-# entry would be lost (#879).
-test_ws_a_green_run_is_ledgered_when_the_clock_steps_back_during_it() {
-  setup_project; fake_ssh; export FAKE_SSH_UP=1
-  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
-  # every `date +%s` reads 2s earlier than the one before
+# entry would be lost (#879). From here every `date +%s` reads 2s earlier than
+# the one before.
+clock_steps_back() {
   cat >"$TEST_TMPDIR/bin/date" <<SH
 #!/bin/sh
 [ "\$*" = +%s ] || exec $(command -v date) "\$@"
@@ -545,10 +544,41 @@ echo \$((n - 2)) >'$TEST_TMPDIR/clock'
 echo \$n
 SH
   chmod +x "$TEST_TMPDIR/bin/date"
+}
+
+# stepped_run checks-markdown: a worker's run of those checks while the clock
+# steps back.
+stepped_run() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n%b' "$1" >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q --allow-empty -am "the checks"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  clock_steps_back
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_eq 0 "$(jq -r .seconds <<<"$OUT")" "a run is never timed below zero"
   [ -f "$(jq -r .ledger <<<"$OUT")" ] || fail "the green run was not ledgered: $OUT"
+}
+
+# ledgered command: how many green entries the run's tree has for command.
+ledgered() {
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$(git rev-parse 'HEAD^{tree}')" --command "$1") | jq length
+}
+
+test_ws_a_green_run_is_ledgered_when_the_clock_steps_back_during_it() {
+  stepped_run '- `./suite.sh`\n'
+  assert_eq 1 "$(ledgered ./suite.sh)"
+}
+
+test_ws_a_joined_run_is_ledgered_per_check_when_the_clock_steps_back() {
+  stepped_run '- `./suite.sh`\n- `echo lint`\n'
+  assert_eq "1 1" "$(ledgered ./suite.sh) $(ledgered 'echo lint')"
+}
+
+test_ws_a_run_leaving_out_a_ci_check_is_ledgered_when_the_clock_steps_back() {
+  stepped_run '- `./suite.sh`\n- `true` (needs: ci)\n'
+  assert_eq 1 "$(jq '.left_out | length' <<<"$OUT")"
+  assert_eq 1 "$(ledgered ./suite.sh)"
 }
 
 # A green joined rerun is ledgered under each check's own command too (#740),
