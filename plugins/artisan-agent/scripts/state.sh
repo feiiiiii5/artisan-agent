@@ -220,54 +220,28 @@ cmd_decide() {
   shift 3
   state_is_uint "$id" || usage
   [ -n "$choice" ] || usage
-  d=$(jq -n --arg c "$choice" '{choice: $c, by: "Artisan"}')
-  while [ $# -gt 0 ]; do
-    [ $# -ge 2 ] || usage
-    case "$1:$2" in
-      --by:?*) d=$(jq -c --arg v "$2" '.by = $v' <<<"$d") ;;
-      --job:?*) d=$(jq -c --arg v "$2" '.job = ($v | tonumber? // $v)' <<<"$d") ;;
-      --why:?*) d=$(jq -c --arg v "$2" '.why = $v' <<<"$d") ;;
-      --level:team | --level:product | --level:individual) d=$(jq -c --arg v "$2" '.guardrail_level = $v' <<<"$d") ;;
-      --reach:ticket | --reach:area | --reach:everywhere) d=$(jq -c --arg v "$2" '.reach = $v' <<<"$d") ;;
-      --area:?*) d=$(jq -c --arg v "$2" '.area = $v' <<<"$d") ;;
-      --confidence:firm | --confidence:provisional) d=$(jq -c --arg v "$2" '.confidence = $v' <<<"$d") ;;
-      --redirect:self | --redirect:notes) d=$(jq -c --arg v "$2" '.redirect = $v' <<<"$d") ;;
-      --note:?*) d=$(jq -c --arg v "$2" '.note = $v' <<<"$d") ;;
-      *) usage ;;
-    esac
-    shift 2
-  done
-  [ "$(jq -r '.reach // ""' <<<"$d")" != area ] || [ "$(jq -r '.area // ""' <<<"$d")" != "" ] \
-    || state_die 2 "state.sh: a reach of area needs --area NAME"
-  # A retry of a base-red park sends its tickets back to workers, with this note (#457).
-  [ "$choice" != retry ] || [ "$(jq -r '.note // ""' <<<"$d")" != "" ] || ! decision_is_base_red "$run_dir" "$id" \
-    || state_die 2 "state.sh: retrying a base-red decision needs --note TEXT, the steering note for the new worker"
+  state_decision_record "$choice" "$@"
+  d=$DECISION_RECORD
+  # A retry of a base-red park (#457) or of a blocked ticket's exception (#920)
+  # sends it back to a worker, with this note.
+  [ "$choice" != retry ] || [ "$(jq -r '.note // ""' <<<"$d")" != "" ] || ! decision_needs_note "$run_dir" "$id" \
+    || state_die 2 "state.sh: retrying decision $id needs --note TEXT, the steering note for the new worker"
   state_require_run_dir "$run_dir"
   state_with_lock "$run_dir" decide_write "$run_dir" "$id" "$d"
 }
 
-decision_is_base_red() { # run_dir id
+decision_needs_note() { # run_dir id
   [ -f "$(state_file "$1")" ] || return 1
-  jq -e --argjson id "$2" 'any(.decisions[]; .id == $id and .kind == "base-red")' "$(state_file "$1")" >/dev/null 2>&1
+  jq -e --argjson id "$2" "$STATE_JQ_DEFS"'. as $s | any(.decisions[] | select(.id == $id and .status == "waiting"); . as $dec
+    | $s | retry_needs_note($dec))' \
+    "$(state_file "$1")" >/dev/null 2>&1
 }
 
 decide_write() { # run_dir id record. Caller holds the lock.
   jq -e --argjson id "$2" 'any(.decisions[]; .id == $id and .status == "waiting")' "$(state_file "$1")" >/dev/null \
     || state_die 6 "state.sh: decision $2 is not waiting ($(jq -r --argjson id "$2" \
          '[.decisions[] | select(.id == $id) | .status] | first // "no such decision"' "$(state_file "$1")"))"
-  # Retry on a base-red park (#457): the parked tickets, still returned, go back
-  # to queued with the note, like steering (no attempt used), and the park clears.
-  state_apply "$1" "$STATE_JQ_DEFS"'
-    . as $s0
-    | ($s0.decisions[] | select(.id == $id)) as $dec
-    | decide($id; $d; $now)
-    | event({event: "decided", decision: $id, kind: $dec.kind,
-             choice: $d.choice, by: $d.by}; $now)
-    | if $d.choice == "retry" and $dec.kind == "base-red" and $s0.base_park != null then
-        reduce ($s0.base_park | (.tickets // [.ticket])[] | select(. as $t | $s0.tickets[$t].status == "returned")) as $t (.;
-          steered($t; $d.note; $now))
-        | .base_park = null
-      else . end' \
+  state_apply "$1" "$STATE_JQ_DEFS"'apply_decision($id; $d; $now)' \
     --argjson id "$2" --argjson d "$3" --argjson now "$(state_now)"
 }
 
