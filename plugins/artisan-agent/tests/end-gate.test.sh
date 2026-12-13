@@ -1441,3 +1441,90 @@ test_a_failed_miss_rework_raises_a_decision_as_any_blocked_ticket_does() {
   assert_eq "blocked" "$(state_get ".tickets[\"$rw\"].status")"
   assert_eq "exception $rw" "$(state_get '.decisions[-1] | "\(.kind) \(.ticket)"')"
 }
+
+# The end suite on CI (#953, ADR 0006): a passed full run of the gate workflow
+# on the tip's tree is the end suite; with none, the suite runs on CI. It runs
+# here only when the project records no gate workflow.
+
+# The integration tip declares the gate workflow, its run name showing the
+# tests input; a suite run here leaves a mark.
+ci_suite_ready() {
+  suite_ready "touch '$TEST_TMPDIR/suite-ran-here'"
+  local wt="$TEST_TMPDIR/project-wt/run-r1"
+  mkdir -p "$wt/.github/workflows"
+  cat >"$wt/.github/workflows/ci.yml" <<'YML'
+name: CI
+run-name: ci (tests=${{ inputs.tests }})
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        default: ''
+jobs: {}
+YML
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "gate workflow"
+  TIP=$(git -C "$wt" rev-parse HEAD)
+  git_quiet clone --bare "$PROJECT" "$TEST_TMPDIR/origin.git"
+  git_quiet -C "$PROJECT" remote add origin "$TEST_TMPDIR/origin.git"
+  export FAKE_GH_REMOTE="$TEST_TMPDIR/origin.git" ARTISAN_CI_POLL_SECONDS=0
+  printf '%s\n' 'ci (tests=${{ inputs.tests }})' >"$FAKE_GH_DIR/ci-run-name"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.ci_gate = {workflow: "ci.yml"}'
+}
+
+# A run of the gate workflow already on CI, green for sha.
+earlier_run() { # sha title
+  jq -n --arg sha "$1" --arg t "$2" '{databaseId: 8000, workflowName: "ci.yml", headBranch: "ci/r1-3-1-1", displayTitle: $t,
+    headSha: $sha, event: "workflow_dispatch", status: "completed", conclusion: "success",
+    url: "https://github.com/local/sample/actions/runs/8000", jobs: [{name: "bash", conclusion: "success"}]}' >"$FAKE_GH_DIR/run-8000.json"
+}
+
+ci_dispatches() { grep -c '^workflow run' "$FAKE_GH_DIR/calls" 2>/dev/null || true; }
+ran_here() { [ -e "$TEST_TMPDIR/suite-ran-here" ]; }
+
+test_suite_on_ci_records_a_passed_full_run_on_the_tip_tree_and_runs_nothing() {
+  ci_suite_ready
+  # Another commit of the same tree, as a merge gate's commit may be.
+  local same=
+  same=$(git -C "$PROJECT" commit-tree "$TIP^{tree}" -p "$TIP" -m "same tree")
+  earlier_run "$same" "ci (tests=)"
+  "$E" suite "$RUN_DIR" >/dev/null
+  assert_eq "$TIP true 8000" "$(state_get '.end_gate.suite | "\(.tip) \(.passed) \(.run_id)"')"
+  assert_eq 0 "$(ci_dispatches)"
+  ran_here && fail "the suite ran here"
+  assert_contains "$("$E" packet "$RUN_DIR")" "actions/runs/8000"
+}
+
+test_suite_on_ci_never_reuses_a_run_that_ran_a_selection() {
+  ci_suite_ready
+  earlier_run "$TIP" "ci (tests=tests/a.test.sh)"
+  "$E" suite "$RUN_DIR" >/dev/null 2>&1
+  assert_eq "true 9001" "$(state_get '.end_gate.suite | "\(.passed) \(.run_id)"')"
+  assert_eq 1 "$(ci_dispatches)"
+  ran_here && fail "the suite ran here"
+  assert_eq "" "$(git -C "$TEST_TMPDIR/origin.git" for-each-ref 'refs/heads/ci/')"
+}
+
+test_suite_on_ci_a_red_run_is_recorded_red_and_no_verdict_records_nothing() {
+  ci_suite_ready
+  echo cancelled >"$FAKE_GH_DIR/ci-outcome"
+  assert_status 19 "$E" suite "$RUN_DIR"
+  assert_eq null "$(state_get '.end_gate.suite')"
+  echo failure >"$FAKE_GH_DIR/ci-outcome"
+  assert_status 7 "$E" suite "$RUN_DIR"
+  assert_eq "false 9002" "$(state_get '.end_gate.suite | "\(.passed) \(.run_id)"')"
+  ran_here && fail "the suite ran here"
+  return 0
+}
+
+# The miss split (#843) retests here, so a red from CI must fail here too.
+test_suite_on_ci_a_red_run_after_selection_merges_is_split_only_when_the_tip_fails_here() {
+  ci_suite_ready
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets |= with_entries(.value.suite = {passed: true, scope: "selection"})'
+  echo t2.txt >"$FAKE_GH_DIR/ci-red-if-file"
+  assert_status 7 "$E" suite "$RUN_DIR"   # the plan's suite passes here
+  assert_eq 0 "$(state_get '(.misses // []) | length')"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = "test ! -f t2.txt" | del(.end_gate.suite)'
+  assert_status 7 "$E" suite "$RUN_DIR"
+  assert_eq "2 end" "$(state_get '.misses[0] | "\(.ticket) \(.caught_at)"')"
+}
