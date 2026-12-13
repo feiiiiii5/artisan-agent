@@ -361,6 +361,12 @@ end_gate:
   # The command that tags and publishes a release, run at the merged default
   # branch after 'approve, merge and release' (#861). Empty: no release step.
   release_command:
+  # The files a release is made from (#913): a JSON file with a "version", and
+  # a changelog of "## <version> (date)" entries. With both, 'approve, merge and
+  # release' first commits the next version and an entry to the run's PR.
+  # Empty: the end gate adds no commit.
+  release_version_file:
+  release_changelog:
   advisory_skills: []
   advisory_budget_usd: 1.00
   advisory_timeout_minutes: 10
