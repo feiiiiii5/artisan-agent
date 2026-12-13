@@ -82,7 +82,6 @@ exception_choices_table() { # body|chat
   local style="$1" choice="" in_body="" in_chat="" head="Choice"
   [ "$style" != body ] || head="Say"
   printf '| %s | Does |\n|---|---|\n' "$head"
-  # choice @ text in the gate body @ text in the chat
   while IFS='@' read -r choice in_body in_chat; do
     if [ "$style" = body ]; then
       printf '| %s | %s |\n' "$choice" "$in_body"
@@ -100,6 +99,7 @@ retry or take, a bug@with retry with notes or take it myself, also records a bug
 ROWS
 }
 
+# choice @ text in the gate body @ text in the chat
 criterion_choice_rows() {
   cat <<'ROWS'
 rewrite@you give the criterion's new wording; a fresh verifier judges the same commit against it (`rewrite --as`)@your wording; the same commit verified again

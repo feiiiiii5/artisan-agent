@@ -1564,7 +1564,7 @@ EOF
     printf -- '- The Artisan sent this ticket back with notes at its exception gate; follow them:\n' >>"$prompt"
     printf '%s' "${notes%x}" >>"$prompt"
   fi
-  # Criteria the Artisan changed at an unmeetable-criterion exception gate
+  # Criteria the Artisan changed at an exception gate
   # (#186): the verifier judges the ticket's criteria with these applied.
   if [ "$n_changes" -gt 0 ]; then
     printf -- '- The Artisan changed these acceptance criteria at an exception gate; the verifier judges the ticket with them applied, whatever the ticket still says:\n' >>"$prompt"

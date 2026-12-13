@@ -927,6 +927,11 @@ A fresh verifier judges the same commit against the changed criteria; no worker 
   record_answer decided "$choice" outcome '
     .tickets[$t] |= (.status = "returned" | .pid = null | del(.blocked_reason)
       | (if .unmeetable then .unmeetable.status = "answered" else . end)
+      # An overturned verdict is no failure of its attempt (#906): a rejudge
+      # that fails records it afresh.
+      | (if ((.verifications // []) | last | .verdict) == "fail"
+         then .verifications[-1].worker_attempt as $n | .failures |= map(select(.attempt != $n))
+         else . end)
       | (if ((.verifications // []) | length) > 0 and (.verifications[-1].verdict != null)
          then .verifications[-1].superseded = true | (if .evidence.verdict == "pass" then .evidence = null else . end)
          else . end)

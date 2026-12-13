@@ -504,6 +504,7 @@ test_u_rewrite_on_an_attempts_gate_rejudges_the_same_commit_with_no_attempt_used
   assert_eq returned "$(state_get '.tickets["1"].status')"
   assert_eq 1 "$(state_get '.tickets["1"].attempts')"
   assert_eq null "$(state_get '.tickets["1"].pid')" "no worker started"
+  assert_eq 0 "$(state_get '.tickets["1"].failures | length')" "the overturned verdict is no failure"
   assert_eq closed "$(jq -r .state "$FAKE_GH_DIR/issue-$GATE_ISSUE.json")"
   reverify
   assert_eq "pass 2/2" "$JUDGE_OUT"
@@ -559,6 +560,8 @@ test_u_a_rejudge_that_fails_again_opens_the_attempts_gate_again_with_no_attempt_
   reverify
   assert_eq "fail 1/2 blocked: It says hello" "$JUDGE_OUT"
   assert_eq 1 "$(state_get '.tickets["1"].attempts')"
+  # The overturned verdict's failure is gone, so the attempt is listed once.
+  assert_eq '[1]' "$(state_get '.tickets["1"].failures | map(.attempt)' | jq -c .)"
   "$A" sync "$RUN_DIR" >/dev/null
   local num=""
   num=$(state_get '.exception_gates[1].issue')

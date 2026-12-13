@@ -168,7 +168,7 @@ classify() {
 }
 
 # The ticket's acceptance criteria, verbatim, as a JSON array, with the
-# changes the Artisan made at an unmeetable-criterion exception gate (#186:
+# changes the Artisan made at an exception gate (an unmeetable-criterion or attempts gate) (#186:
 # tickets.<t>.criteria_changes) applied.
 read_criteria() { # ticket
   local path= body= issue= crit= changes= repo=
