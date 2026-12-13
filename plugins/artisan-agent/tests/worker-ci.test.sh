@@ -66,6 +66,16 @@ test_wci_the_record_gives_each_jobs_queue_and_run_seconds() {
     "$(jq -c '.jobs[] | [.name, .queued_seconds, .run_seconds]' <<<"$OUT" | tr '\n' ' ' | sed 's/ $//')"
 }
 
+# A rerun of the failed jobs lists a carried-over job again: created by the
+# rerun, long after its first attempt started it, so its queue is unknown.
+test_wci_a_job_started_before_it_was_created_has_no_queue_time() {
+  setup_worker
+  printf '{"bash 5.2": [-600, 250], "bash 3.2": [-1, 260]}' >"$FAKE_GH_DIR/ci-job-times"
+  worker_run
+  assert_eq '[null,250] [0,260]' \
+    "$(jq -c '.jobs[] | [.queued_seconds, .run_seconds]' <<<"$OUT" | tr '\n' ' ' | sed 's/ $//')"
+}
+
 test_wci_a_red_run_says_so_with_its_failing_tests_and_a_rerun_after_the_fix_is_green() {
   setup_worker
   echo failure >"$FAKE_GH_DIR/ci-outcome"
