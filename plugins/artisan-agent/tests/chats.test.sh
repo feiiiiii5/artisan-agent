@@ -143,6 +143,44 @@ test_queued_plans_wait_for_the_lock_then_start_oldest_first() {
   case "$out" in *"ACTION start-plan $b"*) fail "started the younger plan first" ;; esac
 }
 
+test_a_sweep_reads_both_the_sub_issues_and_the_body_tickets_of_a_plan() {
+  setup_chats
+  ticket 345
+  ticket 346
+  ticket 400 plan
+  # 346 stayed under its spec, so only the plan's body lists it.
+  jq '.body = "## Tickets\n\n- [ ] #345 one\n- [ ] #346 two"' "$FAKE_GH_DIR/issue-400.json" >"$TEST_TMPDIR/plan.json"
+  mv "$TEST_TMPDIR/plan.json" "$FAKE_GH_DIR/issue-400.json"
+  echo "[345]" >"$FAKE_GH_DIR/sub_issues-400.json"
+  local out=
+  out=$(sweep)
+  assert_contains "$out" "| #345, #346 |"
+  assert_contains "$out" "ACTION start-plan 400"
+  # The sub-issue is in a run, the body-only ticket is not: still startable.
+  ticket 345 in-run
+  out=$(sweep)
+  assert_contains "$out" "| #345, #346 |"
+  assert_contains "$out" "ACTION start-plan 400"
+  # Both in a run: the plan has started.
+  ticket 346 in-run
+  case "$(sweep)" in *"ACTION start-plan"*) fail "offered a plan that has started" ;; esac
+}
+
+test_a_plan_whose_tickets_cannot_be_read_is_listed_and_not_started() {
+  setup_chats
+  ticket 400 plan
+  # The body names a ticket the tracker doesn't have.
+  jq '.body = "- [ ] #999 gone"' "$FAKE_GH_DIR/issue-400.json" >"$TEST_TMPDIR/plan.json"
+  mv "$TEST_TMPDIR/plan.json" "$FAKE_GH_DIR/issue-400.json"
+  ticket 345
+  local plan= out=
+  plan=$("$C" send 345)
+  out=$(sweep 2>"$TEST_TMPDIR/err")
+  assert_contains "$out" "| #400 (Ticket 400) | unknown | not started: its tickets couldn't be read |"
+  assert_contains "$out" "ACTION start-plan $plan "
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "cannot read #999"
+}
+
 test_a_plan_blocked_by_an_open_plan_does_not_start() {
   setup_chats
   ticket 345
