@@ -67,8 +67,10 @@
 # output.json): a denied tool shows in the evidence, not as a silent failure.
 #
 # A worker (not an orchestrator or verifier) is also started with
-#   --name worker-<ticket> --settings '{"crossSessionInbound":"accept"}'
-# so the orchestrator can relay a finding to it (references/findings.md).
+#   --name worker-<ticket> --settings '{"crossSessionInbound":"accept", ...}'
+# so the orchestrator can relay a finding to it (references/findings.md). The
+# same settings hold its Stop hook (worker-stop-hook.sh, #902), which refuses a
+# bounded number of times to let it end without its result file.
 # Its brief's runner notes also list the findings the run has filed for
 # triage so far (findings.sh known), so it can name one in "same_as" (#738).
 # An orchestrator or verifier is started with --name NAME when given one
@@ -320,7 +322,13 @@ claude_args=(-p "$prompt" --output-format stream-json --verbose --max-budget-usd
 # accepts messages from other sessions, which a project-level setting can't
 # switch on (it is ignored); only --settings does.
 if [ "$role" = worker ]; then
-  claude_args+=(--name "worker-$ticket" --settings '{"crossSessionInbound":"accept"}')
+  # Its Stop hook refuses to end the session without a result file (#902).
+  # One --settings argument carries both.
+  worker_settings=$(jq -nc --arg hook "$(cd "$(dirname "$0")" && pwd)/worker-stop-hook.sh" \
+    --arg result "$result_file" --arg dir "$worker_dir" \
+    '{crossSessionInbound: "accept",
+      hooks: {Stop: [{hooks: [{type: "command", command: ([$hook, $result, $dir] | @sh)}]}]}}')
+  claude_args+=(--name "worker-$ticket" --settings "$worker_settings")
 elif [ -n "$name" ]; then
   claude_args+=(--name "$name")
 fi

@@ -146,6 +146,24 @@ test_an_exit_record_without_a_result_is_a_failed_attempt() {
   assert_contains "$(state_get '.tickets["10"].failures[0].reason')" "without a result"
 }
 
+# #902: the reason names the stop hook that gave up on the worker.
+test_a_worker_the_stop_hook_gave_up_on_is_recorded_with_the_hook_in_its_reason() {
+  trap kill_workers EXIT
+  init_run
+  local pid=
+  pid=$(start_worker)
+  "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 "$pid"
+  mkdir -p "$RUN_DIR/workers/10.1"
+  local i=0
+  for i in 1 2 3 4 5 6; do # five refusals, then the hook gives up
+    echo '{}' | "$SCRIPTS/worker-stop-hook.sh" "$RUN_DIR/results/10.1.result.json" "$RUN_DIR/workers/10.1" >/dev/null
+  done
+  printf '{"ticket":"10","exit_status":1}' >"$RUN_DIR/results/10.1.exit.json"
+  "$SCRIPTS/sweep.sh" "$RUN_DIR"
+  assert_contains "$(state_get '.tickets["10"].failures[0].reason')" "without a result"
+  assert_contains "$(state_get '.tickets["10"].failures[0].reason')" "worker-stop-hook.sh refused 5 stops, then let it end"
+}
+
 test_a_crashed_worker_that_wrote_nothing_is_a_failed_attempt() {
   init_run
   local dead=

@@ -329,9 +329,13 @@ sweep() {
         step "$STATE_JQ_DEFS"'steered($t; $note; $now)' --arg t "$t" --argjson now "$now" \
           --arg note "$(jq -r '.note // ""' "$RUN_DIR/steering/$t.$attempt.json")"
       else
+        # A worker its Stop hook gave up on says so (#902).
+        local why="exited without a result" refused=""
+        refused=$(cat "$RUN_DIR/workers/$t.$attempt/stop-hook.gave-up" 2>/dev/null) || refused=""
+        [ -z "$refused" ] || why="$why; its stop hook worker-stop-hook.sh refused $refused stops, then let it end"
         case "$("$SCRIPT_DIR/classify-worker.sh" "$RUN_DIR" "$t" "$attempt" 2>/dev/null || true)" in
-          not-completed*) step "$FAIL_NC_FILTER" --arg t "$t" --arg reason "exited without a result" --argjson now "$now" ;;
-          *) step "$FAIL_FILTER" --arg t "$t" --arg reason "exited without a result" --argjson now "$now" ;;
+          not-completed*) step "$FAIL_NC_FILTER" --arg t "$t" --arg reason "$why" --argjson now "$now" ;;
+          *) step "$FAIL_FILTER" --arg t "$t" --arg reason "$why" --argjson now "$now" ;;
         esac
       fi
     elif [ -n "$deadline" ] && [ "$now" -gt "$deadline" ]; then
