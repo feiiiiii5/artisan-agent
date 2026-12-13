@@ -27,7 +27,7 @@ release_version_at() { # rev: the version file's version there, or nothing
 # The newest version released or on the run's branch: main may have released
 # since the run branched.
 release_current() {
-  { release_version_at "$(main_ref)"; release_version_at "$(integration_branch)"; } | grep . | sort -V | tail -1
+  { release_version_at "$(main_ref)"; release_version_at "$(integration_branch)"; } | sort -V | sed '/^$/d' | tail -1
 }
 
 release_next() { # version: the next minor
@@ -76,6 +76,11 @@ release_wanted() {
   local cur= v=${1:-}
   cur=$(release_current)
   [ -n "$cur" ] || refuse "no version could be read from $(release_setting release_version_file)"
+  # The bump would conflict with main's in the run's PR.
+  [ "$cur" = "$(release_version_at "$(integration_branch)")" ] \
+    || refuse "$(main_branch) is at $cur, newer than the run's branch: merge it into $(integration_branch) first, then approve again"
+  ! git -C "$MAIN" merge-base --is-ancestor "$(suite_tip)" "$(main_ref)" 2>/dev/null \
+    || refuse "the run's work is already on $(main_branch), so no PR can carry the version bump: approve --merge, then release by hand"
   [ -n "$v" ] || v=$(release_next "$cur")
   release_newer "$v" "$cur" || refuse "version $v is not an X.Y.Z newer than $cur"
   printf '%s\n' "$v"
@@ -86,10 +91,6 @@ release_wanted() {
 release_commit() {
   local v=$1 wt= tip= vf= log= entry= ident=
   tip=$(suite_tip)
-  if git -C "$MAIN" merge-base --is-ancestor "$tip" "$(main_ref)" 2>/dev/null; then
-    echo "end-gate.sh: the run's work is already on $(main_branch), so no PR can carry the version bump: add it there before end-gate.sh finish" >&2
-    return 0
-  fi
   vf=$(release_setting release_version_file); log=$(release_setting release_changelog)
   wt=$(integration_worktree)
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "the integration worktree $wt has uncommitted changes"
@@ -133,6 +134,6 @@ release_carry() {
     git -C "$MAIN" worktree remove --force "$tmp"
     refuse "$branch: the release commit ${c:0:7} does not apply to it; cut one PR per run, or add the bump by hand"
   fi
-  git -C "$MAIN" branch -f "$branch" "$(git -C "$tmp" rev-parse HEAD)" >/dev/null
+  git -C "$MAIN" branch -f "$branch" "$(git -C "$tmp" rev-parse HEAD)" >/dev/null || die "could not add the release commit to $branch"
   git -C "$MAIN" worktree remove --force "$tmp"
 }

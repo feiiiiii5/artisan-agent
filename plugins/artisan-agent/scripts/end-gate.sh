@@ -584,9 +584,13 @@ suite_section() {
   tip=$(suite_tip)
   if [ -z "$suite" ]; then echo "The plan has no suite command, so no full suite ran before the PRs."; return 0; fi
   st=$(suite_state)
+  # A green result for the release commit's parent stands (#913).
+  local ran="\`${tip:0:7}\`, the integration tip now"
+  [ "$(get -r '.end_gate.suite.tip // empty')" = "$tip" ] || [ "$st" = stale ] \
+    || ran="\`$(get -r '.end_gate.suite.tip[0:7]')\`, the release commit's parent"
   case "$st" in
-    green) echo "**Green** on \`${tip:0:7}\`, the integration tip now (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`$(suite_run_note)). \`cut\` is allowed." ;;
-    red) echo "**Red** on \`${tip:0:7}\`, the integration tip now (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`$(suite_run_note)). No PR is cut until a fix merges and \`end-gate.sh suite\` passes." ;;
+    green) echo "**Green** on $ran (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`$(suite_run_note)). \`cut\` is allowed." ;;
+    red) echo "**Red** on $ran (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`$(suite_run_note)). No PR is cut until a fix merges and \`end-gate.sh suite\` passes." ;;
     stale) echo "**Not run on the tip.** It last ran on \`$(get -r '.end_gate.suite.tip[0:7]')\` ($(get -r 'if .end_gate.suite.passed then "green" else "red" end')); the integration tip now is \`${tip:0:7}\`. \`cut\` waits for \`end-gate.sh suite\`." ;;
     *) echo "**Not run.** The integration tip is \`${tip:0:7}\`; \`cut\` waits for \`end-gate.sh suite\`." ;;
   esac
@@ -1208,10 +1212,14 @@ cmd_approve() {
   else
     refuse "no pr-boundaries guardrail is recorded: the boundary is the Artisan's to approve. Proposed: one PR per slice (--boundary slice|plan|ticket|run)"
   fi
+  [ -z "$version" ] || release_bumps \
+    || refuse "--version needs end_gate.release_version_file and release_changelog: the end gate writes no bump"
   # The bump and entry the release will tag (#913), before anything is cut.
   if [ "$after" = release ] && release_bumps; then
     local made=
     made=$(get -r '.end_gate.release.commit // empty')
+    [ -z "$made" ] || [ -z "$version" ] || [ "$version" = "$(get -r '.end_gate.release.version')" ] \
+      || refuse "$(get -r '.end_gate.release.version') is already committed to $(integration_branch) (${made:0:7}): approve it, or reset the branch first"
     if [ -z "$made" ] || ! git -C "$MAIN" merge-base --is-ancestor "$made" "$(suite_tip)"; then
       version=$(release_wanted "$version") || exit $?
       release_commit "$version"

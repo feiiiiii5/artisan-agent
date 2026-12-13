@@ -110,3 +110,50 @@ test_without_a_release_command_the_end_gate_adds_no_commit() {
   "$E" approve "$RUN_DIR" --merge >/dev/null
   assert_eq "$before" "$(tip)"
 }
+
+commit_on() { # dir version: a release made outside the run
+  sed -i.bak "s/\"version\": \"[^\"]*\"/\"version\": \"$2\"/" "$1/plugin.json"
+  rm "$1/plugin.json.bak"
+  git_quiet -C "$1" commit -qam "outside $2"
+}
+
+test_an_unreadable_version_is_said_and_refused() {
+  setup_end '[{"kind": "end"}]'
+  release_config
+  sed -i.bak 's/release_version_file: .*/release_version_file: missing.json/' "$PROJECT/.artisan-agent/config.yml"
+  assert_contains "$("$E" packet "$RUN_DIR")" "No version could be read"
+  "$E" open "$RUN_DIR" >/dev/null
+  assert_status 6 "$E" approve "$RUN_DIR" --release
+}
+
+test_a_release_on_main_since_the_run_branched_is_refused() {
+  ready
+  commit_on "$PROJECT" 1.3.0
+  local before=
+  before=$(tip)
+  assert_status 6 "$E" approve "$RUN_DIR" --release
+  assert_eq "$before" "$(tip)"
+}
+
+test_work_already_on_main_is_refused_for_release() {
+  ready
+  git_quiet -C "$PROJECT" merge --no-ff -m "PR by hand" run/r1
+  assert_status 6 "$E" approve "$RUN_DIR" --release
+  assert_eq open "$("$E" status "$RUN_DIR")"
+}
+
+test_a_version_is_refused_when_the_end_gate_writes_no_bump() {
+  setup_end '[{"kind": "end"}]'
+  printf 'end_gate:\n  release_command: true\n' >>"$PROJECT/.artisan-agent/config.yml"
+  "$E" open "$RUN_DIR" >/dev/null
+  assert_status 6 "$E" approve "$RUN_DIR" --release --version 2.0.0
+}
+
+test_the_packet_says_the_suite_ran_on_the_release_commits_parent() {
+  ready
+  local parent=
+  parent=$(tip)
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.suite_command = "true" | .end_gate.suite = {tip: $t, command: "true", passed: true, log: "l"}' --arg t "$parent"
+  "$E" approve "$RUN_DIR" --release >/dev/null
+  assert_contains "$("$E" packet "$RUN_DIR")" "**Green** on \`${parent:0:7}\`, the release commit's parent"
+}
