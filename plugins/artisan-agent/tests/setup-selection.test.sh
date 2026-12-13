@@ -94,8 +94,23 @@ test_scan_drafts_the_selection_from_the_recorded_suite() {
   printf '# Standards\n\n## Checks\n\n- `bash plugins/x/tests/run.sh -j 8`: proven to fail on 2026-01-01, breaking: x\n' >CODING_STANDARDS.md
   git add -A; git commit -q -m std
   local out=; out=$("$PS" scan .)
-  assert_contains "$out" "selection	selected-tests-command	missing	draft	bash plugins/x/tests/run.sh --files {tests}"
+  assert_contains "$out" "selection	selected-tests-command	missing	draft	bash plugins/x/tests/run.sh -j 8 --files {tests}"
   assert_contains "$out" "selection	test-results	missing"
+}
+
+# scan_draft SUITE: the selected_tests_command scan drafts for a repo whose one recorded check is SUITE.
+scan_draft() {
+  printf '# Standards\n\n## Checks\n\n- `%s`: proven to fail on 2026-01-01, breaking: x\n' "$1" >CODING_STANDARDS.md
+  "$PS" scan . | sed -n 's/^selection\tselected-tests-command\tmissing\tdraft\t//p'
+}
+
+test_scan_draft_keeps_only_the_suites_parallel_flags() {
+  seed_sel
+  assert_eq "bash tests/run.sh -j 8 --files {tests}" "$(scan_draft 'bash tests/run.sh -j 8')"
+  assert_eq "bash run.sh --jobs 4 --files {tests}" "$(scan_draft 'bash run.sh --quiet --jobs 4')"
+  assert_eq "bash run.sh -n 2 --files {tests}" "$(scan_draft 'bash run.sh -n 2 all')"
+  assert_eq "bash run.sh --files {tests}" "$(scan_draft 'bash run.sh all')"
+  assert_eq "bash run.sh --files {tests}" "$(scan_draft 'bash run.sh && other -n 3')"
 }
 
 test_scan_reports_the_gate_workflow_without_a_tests_input_and_a_rerun_lists_only_whats_missing() {
