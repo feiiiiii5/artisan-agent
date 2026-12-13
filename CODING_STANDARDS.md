@@ -41,3 +41,4 @@ Each rule here is enforced by the named test under `plugins/artisan-agent/tests/
 - Before hand-in, run `bash plugins/artisan-agent/tests/run.sh --guard` as well as the tests covering your change.
 - Apple's bash 3.2 reads ranges such as `[a-z]` by the locale. Set `LC_ALL=C` where a bash pattern must tell upper case from lower.
 - A ticket that changes how runs check work (`verify.sh`, `worker-suite.sh`, `selection.sh`, `checks.sh`, `tests/run.sh`, the merge gates) is built outside a run, one PR at a time with CI as its gate; runs carry everything else. A bug in those scripts blocks the run meant to fix it (run p867-1212).
+- Exception to the rule that changes to how runs check work are built outside a run: the Artisan may put such tickets in a run, which keeps using the installed plugin's scripts. A change that must be live for the run itself to finish is still built outside.
