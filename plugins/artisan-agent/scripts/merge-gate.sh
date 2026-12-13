@@ -433,17 +433,28 @@ skippable() {
   return "$ok"
 }
 
-# green_ancestor: the newest successful run of the workflow whose head SHA is
-# an ancestor of the candidate, as the run's JSON; empty when there is none.
+# may_be_selection run-id sha: 0 when the run may have run a selection (#952):
+# the workflow at sha declares tests and the run doesn't show it, empty. A
+# workflow that can't be read at sha declares nothing.
+may_be_selection() {
+  local defaults="" params=""
+  defaults=$(ci param-defaults "$CI_DIR" "$2" 2>/dev/null) || return 1
+  jq -e '.defaults | has("tests")' <<<"$defaults" >/dev/null 2>&1 || return 1
+  params=$(ci run-params "$1" 2>/dev/null) || return 0
+  ! jq -e '.tests == ""' <<<"$params" >/dev/null 2>&1
+}
+
+# green_ancestor: the newest successful full run of the workflow whose head SHA
+# is an ancestor of the candidate, as the run's JSON; empty when there is none.
 green_ancestor() {
-  local runs="" sha=""
+  local runs="" sha="" id=""
   runs=$(ci list-runs --limit 50 2>/dev/null) || return 0
-  for sha in $(jq -r '.[] | select(.conclusion == "success") | .sha' <<<"$runs" 2>/dev/null); do
-    if git -C "$CI_DIR" merge-base --is-ancestor "$sha" "$CI_SHA" 2>/dev/null; then
-      jq -c --arg sha "$sha" '[.[] | select(.conclusion == "success" and .sha == $sha)] | first' <<<"$runs"
-      return 0
-    fi
-  done
+  while read -r id sha; do
+    git -C "$CI_DIR" merge-base --is-ancestor "$sha" "$CI_SHA" 2>/dev/null || continue
+    may_be_selection "$id" "$sha" && continue
+    jq -c --argjson id "$id" '.[] | select(.id == $id)' <<<"$runs"
+    return 0
+  done < <(jq -r '.[] | select(.conclusion == "success") | "\(.id) \(.sha)"' <<<"$runs" 2>/dev/null)
 }
 
 # reusable_run run-id sha: the run's JSON when the merge gate may count it as
@@ -463,6 +474,11 @@ reusable_run() {
     || { echo "it is not green for ${w:0:12}"; return 1; }
   params=$(ci run-params "$id") || { echo "$params"; return 1; }
   defaults=$(ci param-defaults "$CI_DIR" "$w") || { echo "$defaults"; return 1; }
+  # A worker's run may be a selection (#952): a workflow that takes tests must
+  # show it, empty, for the run to count as full.
+  if jq -e '.defaults | has("tests")' <<<"$defaults" >/dev/null && ! jq -e 'has("tests")' <<<"$params" >/dev/null; then
+    echo "its name doesn't show tests, which $(jq -r .source <<<"$defaults") declares, so it may have run a selection"; return 1
+  fi
   while IFS=$'\t' read -r key val; do
     [ -n "$key" ] || continue
     def=$(jq -er --arg k "$key" '.defaults | if has($k) then .[$k] else error end' <<<"$defaults" 2>/dev/null) \
@@ -486,7 +502,7 @@ try_reuse() {
 }
 
 # try_skip PATTERN...: when only allowlisted paths changed since the last
-# green run, print the green record and return 0; 1 means run CI.
+# green full run, print the green record and return 0; 1 means run CI.
 try_skip() {
   local green="" base="" path="" changed="" n=0
   [ $# -gt 0 ] || return 1
