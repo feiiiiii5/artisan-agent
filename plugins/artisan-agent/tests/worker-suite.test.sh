@@ -511,6 +511,17 @@ test_ws_a_red_ledgered_check_runs_again_and_a_green_one_does_not() {
   [ ! -e "$TEST_TMPDIR/ran" ] || fail "the green ledgered check ran a second time"
 }
 
+test_ws_a_failed_ledger_lookup_says_so_and_runs_the_check() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  mkdir -p "$ARTISAN_RUN_DIR/ledger"
+  # an entry that is no JSON makes checks.sh ledger fail
+  echo 'not json' >"$ARTISAN_RUN_DIR/ledger/zzz.json"
+  ws_run
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "worker-suite.sh: ledger lookup failed for ./suite.sh"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the check did not run: $OUT $(cat "$TEST_TMPDIR/ws.err")"
+}
+
 test_ws_a_flaky_red_suite_runs_again_on_the_same_tree() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
   printf '# Standards\n\n## Checks\n\n- `test ! -e %s/flaky && ./suite.sh`: proven to fail on 2026-11-22, breaking: x\n' "$TEST_TMPDIR" >"$W/CODING_STANDARDS.md"
