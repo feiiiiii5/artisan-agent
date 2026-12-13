@@ -903,11 +903,61 @@ test_ws_the_base_defaults_to_the_run_states_integration_branch() {
   assert_eq "a.test.sh" "$(cat "$TEST_TMPDIR/runner-args")"
 }
 
-test_ws_a_floor_never_goes_to_a_ci_run() {
-  selection_project; gate_workflow
+# #952: with no suite host the floor goes to the gate workflow's tests input.
+# ci_selection_project [config lines...]: selection_project with a gate
+# workflow that declares tests (or, with NO_TESTS_INPUT set, does not).
+ci_selection_project() {
+  selection_project "$@"
+  cp "$P/.artisan-agent/config.yml" "$TEST_TMPDIR/config.keep"
+  gate_workflow
+  { cat "$TEST_TMPDIR/config.keep"; printf 'ci_gate:\n  workflow: ci.yml\n'; } >"$P/.artisan-agent/config.yml"
+  mkdir -p "$P/.github/workflows"
+  if [ -n "${NO_TESTS_INPUT:-}" ]; then printf 'on:\n  workflow_dispatch:\n'
+  else printf 'on:\n  workflow_dispatch:\n    inputs:\n      tests:\n        default: %s\n' "''"; fi >"$P/.github/workflows/ci.yml"
+  git -C "$P" add -A && git -C "$P" commit -q -m "gate workflow"
+  git -C "$W" merge -q --no-edit main
+}
+dispatched_tests() { jq -r '.inputs.tests // "none"' "$FAKE_GH_DIR/run-9001.json"; }
+
+test_ws_ci_selection_on_dispatches_the_floor_as_the_tests_input() {
+  ci_selection_project
   ws_default --repo local/sample --base main
-  assert_eq "ci true" "$(jq -r '"\(.where) \(.ran)"' <<<"$OUT")"
-  [ ! -e "$TEST_TMPDIR/runner-args" ] || fail "the floor command ran"
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq a.test.sh "$(dispatched_tests)"
+  assert_eq 'ci true ["a.test.sh"]' "$(jq -r '"\(.where) \(.ran) \(.selection.files | tojson)"' <<<"$OUT")"
+  assert_eq "false a.test.sh" "$(jq -r '"\(.ci_run.full) \(.ci_run.inputs.tests)"' <<<"$OUT")"
+  [ ! -e "$TEST_TMPDIR/runner-args" ] || fail "the floor command ran here"
+}
+
+test_ws_ci_an_empty_floor_dispatches_nothing() {
+  ci_selection_project
+  git -C "$W" mv feature.txt thing.txt; git -C "$W" commit -q -m rename
+  ws_default --repo local/sample --base main
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "selection false true no tests selected" "$(jq -r '"\(.where) \(.ran) \(.passed) \(.skipped)"' <<<"$OUT")"
+  [ ! -e "$FAKE_GH_DIR/run-9001.json" ] || fail "a run was dispatched"
+}
+
+test_ws_ci_selection_off_dispatches_the_full_suite() {
+  ci_selection_project 'test_selection: off'
+  ws_default --repo local/sample --base main
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "none true" "$(dispatched_tests) $(jq -r .ci_run.full <<<"$OUT")"
+}
+
+test_ws_ci_no_command_recorded_dispatches_the_full_suite() {
+  ci_selection_project
+  sed -i.bak '/selected_tests_command/d' "$P/.artisan-agent/config.yml"; rm "$P/.artisan-agent/config.yml.bak"; git -C "$P" commit -qam nocmd; git -C "$W" merge -q --no-edit main
+  ws_default --repo local/sample --base main
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq none "$(dispatched_tests)"
+}
+
+test_ws_ci_a_workflow_with_no_tests_input_runs_in_full() {
+  NO_TESTS_INPUT=1 ci_selection_project
+  ws_default --repo local/sample --base main
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "none true" "$(dispatched_tests) $(jq -r .ci_run.full <<<"$OUT")"
 }
 
 test_ws_without_a_base_runs_the_full_suite() {
@@ -966,4 +1016,32 @@ test_ws_with_selection_on_the_record_has_no_shadow() {
   selection_project
   ws_run --base main
   assert_eq "null" "$(jq -c '.shadow' <<<"$OUT")"
+}
+
+# #952: a CI-only check needs a run, so an empty floor doesn't skip it.
+test_ws_ci_an_empty_floor_with_a_ci_only_check_runs_in_full() {
+  ci_selection_project
+  printf '## Checks\n\n- `./suite.sh`\n- `true` (needs: ci)\n' >"$P/CODING_STANDARDS.md"
+  git -C "$P" add -A && git -C "$P" commit -q -m "a ci-only check"
+  git -C "$W" merge -q --no-edit main
+  git -C "$W" mv feature.txt thing.txt; git -C "$W" commit -q -m rename
+  RC=0; OUT=$(cd "$W" && "${WS%worker-suite.sh}worker-ci.sh" run --full-suite --repo local/sample --base main 2>"$TEST_TMPDIR/ws.err") || RC=$?
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq "none true" "$(dispatched_tests) $(jq -r .full <<<"$OUT")"
+}
+
+# #952: the floor stands for the joined suite and for a CI-only check (ADR 0008).
+test_ws_ci_several_checks_and_a_ci_only_one_get_the_floor() {
+  local checks=""
+  for checks in '- `./suite.sh`\n- `true`\n' '- `./suite.sh`\n- `true` (needs: ci)\n'; do
+    rm -rf "$TEST_TMPDIR"/*
+    ci_selection_project
+    printf "## Checks\n\n$checks" >"$P/CODING_STANDARDS.md"
+    git -C "$P" add -A && git -C "$P" commit -q -m checks
+    git -C "$W" merge -q --no-edit main
+    ws_default --repo local/sample --base main
+    assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+    assert_contains "$(dispatched_tests)" a.test.sh "$checks"
+    assert_eq false "$(jq -r .ci_run.full <<<"$OUT")" "$checks"
+  done
 }

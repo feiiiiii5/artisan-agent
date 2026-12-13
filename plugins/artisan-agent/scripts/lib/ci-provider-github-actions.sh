@@ -7,7 +7,7 @@
 # shellcheck shell=bash
 
 op_capabilities() {
-  jq -nc '{provider: "github-actions", rerun_failed: true, test_report: true,
+  jq -nc '{provider: "github-actions", rerun_failed: true, job_times: true, test_report: true,
            infra_signals: true, runner_signals: true, api_budget: true}'
 }
 
@@ -97,6 +97,21 @@ op_started() {
 }
 
 op_cancel() { gh run cancel "$1" -R "$CI_REPO" >/dev/null 2>&1; }
+
+# job-times run-id: [{id, queued_seconds, run_seconds}] for each job that ran
+# to a verdict (#954). gh run view gives no job creation time, so this reads
+# the jobs through the REST API: queued from the job's creation (when the jobs
+# it needs were done) to its start. A skipped or cancelled job has no times.
+# A job a rerun carried over is created after it started, so it has no queue
+# time; a few seconds that way are clock skew and count as none.
+op_job_times() {
+  local jobs=""
+  jobs=$(gh api "repos/$CI_REPO/actions/runs/$1/jobs" --paginate 2>/dev/null) || return 1
+  jq -sc 'def secs: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+    def span($a; $b): if $a and $b then (($b | secs) - ($a | secs)) | if . < -5 then null else [., 0] | max end else null end;
+    [.[].jobs[] | select(.conclusion | IN("success", "failure", "timed_out"))
+      | {id, queued_seconds: span(.created_at; .started_at), run_seconds: span(.started_at; .completed_at)}]' <<<"$jobs"
+}
 
 op_rerun_failed() { gh run rerun "$1" -R "$CI_REPO" --failed >/dev/null 2>&1; }
 

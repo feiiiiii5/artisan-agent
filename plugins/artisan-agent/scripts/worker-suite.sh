@@ -32,7 +32,8 @@
 #                     (ci_run: worker-ci.sh run's record, with failing_tests
 #                     when red; no verdict has ran: false and why). The run
 #                     is the project's gate workflow, not CMD, and command names it. --repo,
-#                     --timeout-minutes and --wait-run go to worker-ci.sh.
+#                     --timeout-minutes, --wait-run and --base go to worker-ci.sh,
+#                     which may run a selection (below).
 #                     The default branch is never pushed for it.
 #         setup failed: not run, with reason: "setup" and the log, and why
 #                     "setup: `<command>` exited N: ..." (#479)
@@ -85,8 +86,9 @@
 #       no ledger entry. With selection off, or no command recorded, the full
 #       suite runs as above. A floor run is not the recorded checks, so it
 #       writes no ledger entry (and a ledger hit for the recorded checks
-#       still wins, since that is a full run). It applies
-#       to a run on a suite host; a CI run is still the gate workflow.
+#       still wins, since that is a full run). A CI run takes the floor as
+#       the gate workflow's tests input (worker-ci.sh, #952): the record adds
+#       selection, and an empty floor is the same "selection" record.
 #       Exit 0 green, 7 red, 17 H did not answer ssh, the link failed, the
 #       clone could not be made there, or no suite host and no CI run (the
 #       worker runs the guard and covering tests here), 19 no verdict from
@@ -120,6 +122,8 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/remote-suite-lib.sh
 . "$SCRIPT_DIR/lib/remote-suite-lib.sh"
+# shellcheck source=lib/floor-lib.sh
+. "$SCRIPT_DIR/lib/floor-lib.sh"
 
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 die() { printf 'worker-suite.sh: %s\n' "$*" >&2; exit 1; }
@@ -155,12 +159,17 @@ ci_suite() {
     0|7|19) ;;
     *) not_run "$sha" "$cmd" "no suite host is set and the CI run could not start (worker-ci.sh exit $rc)"; return ;;
   esac
+  if [ "$(jq -r '.skipped // ""' <<<"$rec")" != "" ]; then
+    SEL_BASE=$(jq -r .selection.base <<<"$rec")
+    selected_skip "$sha" "$wf"; return 0
+  fi
   jq -nc --arg s "$sha" --arg c "$wf" --argjson rc "$rc" --argjson r "$rec" '
     {where: "ci", ran: ($rc != 19), commit: $s, command: $c}
     + (if $rc == 19 then {why: $r.why, instead: "the guard tests and the covering tests, here"} else
         {passed: ($rc == 0), counts: {passed: null, failed: null},
          summary: "\($r.workflow) concluded \($r.conclusion): \($r.url)"} end)
-    + {ci_run: $r}'
+    + {ci_run: $r}
+    + (if $r.selection then {selection: $r.selection} else {} end)'
   return "$rc"
 }
 
@@ -219,7 +228,7 @@ cmd_run() {
       --timeout-minutes) [ $# -ge 2 ] || usage; ci_args+=("$1" "$2")
         case "$2" in ''|*[!0-9]*) die "--timeout-minutes must be a whole number" ;; esac
         limit=$(( $2 * 60 )); shift 2 ;;
-      --base) [ $# -ge 2 ] || usage; base=$2; shift 2 ;;
+      --base) [ $# -ge 2 ] || usage; base=$2; ci_args+=("$1" "$2"); shift 2 ;;
       --repo|--wait-run) [ $# -ge 2 ] || usage; ci_args+=("$1" "$2"); shift 2 ;;
       *) usage ;;
     esac
@@ -366,37 +375,20 @@ shadow_compare() {
   [ -z "$SHADOW_DIR" ] || rm -rf "$SHADOW_DIR"
 }
 
-# select_floor base command: whether the run is the floor of the change (#838).
-# Sets SEL_STATE: "run" (SEL_CMD is selected_tests_command with the floor's
-# test files in it, SEL_BASE and SEL_FILES say what it was), "empty" (the floor
-# has no test file) or "" (the full suite runs: selection off, no command, no
-# base, or a floor that can't be read).
-SEL_STATE="" SEL_CMD="" SEL_BASE="" SEL_FILES='[]'
+# select_floor base command: whether the run is the floor of the change (#838,
+# lib/floor-lib.sh). With SEL_STATE "run", SEL_CMD is selected_tests_command
+# with the floor's test files in it.
+SEL_CMD=""
 select_floor() {
-  local base=$1 mode="" tcmd="" files="" quoted="" f=""
-  SEL_STATE=""
-  mode=$(cd "$DIR" && "$SCRIPT_DIR/config.sh" get test_selection 2>/dev/null | jq -r '. // "on"') || mode=on
-  [ "$mode" = on ] || return 0
-  tcmd=$(cd "$DIR" && "$SCRIPT_DIR/config.sh" get selected_tests_command 2>/dev/null | jq -r '. // ""') || tcmd=
-  [ -n "${tcmd//[[:space:]]/}" ] || return 0
-  if [ -z "$base" ] && [ -n "${ARTISAN_RUN_DIR:-}" ] && [ -f "$ARTISAN_RUN_DIR/state.json" ]; then
-    base=$(jq -r '.integration.branch // ""' "$ARTISAN_RUN_DIR/state.json" 2>/dev/null) || base=
-  fi
-  [ -n "$base" ] || return 0
-  if ! files=$(cd "$DIR" && "$SCRIPT_DIR/selection.sh" floor --base "$base" 2>/dev/null); then
-    echo "worker-suite.sh: could not read the floor against $base; running the full suite" >&2
-    return 0
-  fi
-  SEL_BASE=$base
-  SEL_FILES=$(printf '%s' "$files" | jq -Rsc 'split("\n") | map(select(. != ""))')
-  if [ -z "$files" ]; then SEL_STATE=empty; return 0; fi
-  while IFS= read -r f; do quoted="$quoted$(printf '%q' "$f") "; done <<<"$files"
+  local quoted="" f=""
+  floor_selection "$DIR" "$1"
+  [ "$SEL_STATE" = run ] || return 0
+  while IFS= read -r f; do quoted="$quoted$(printf '%q' "$f") "; done <<<"$SEL_LIST"
   quoted=${quoted% }
-  case "$tcmd" in
-    *'{tests}'*) SEL_CMD=${tcmd//\{tests\}/$quoted} ;;
-    *) SEL_CMD="$tcmd $quoted" ;;
+  case "$SEL_COMMAND" in
+    *'{tests}'*) SEL_CMD=${SEL_COMMAND//\{tests\}/$quoted} ;;
+    *) SEL_CMD="$SEL_COMMAND $quoted" ;;
   esac
-  SEL_STATE=run
 }
 
 # selected_skip commit command: the record of an empty floor: nothing ran.

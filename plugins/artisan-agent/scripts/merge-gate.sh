@@ -55,13 +55,15 @@
 #   merge-gate.sh ci --repo O/N --workflow FILE --branch B --sha SHA --dir D
 #                    [--timeout-minutes M | --deadline EPOCH] [--resume] [--remote R]
 #                    [--skip-path PATTERN]... [--base SHA] [--reuse-run ID --reuse-sha W]
-#                    [--runner-waits "M..."] [--start-minutes S]
+#                    [--runner-waits "M..."] [--start-minutes S] [--reuse-tree]
 #                    [--poll-seconds P] [--rate-threshold N] [--tests "T..."]
 #       push SHA (a commit in the git checkout D) to branch B on remote R
 #       (default origin), dispatch FILE there (gh workflow run), wait for the
 #       workflow_dispatch run on B whose head SHA is SHA, and delete B, pass
 #       or fail. Prints the gate's record as JSON: {mode: "ci", workflow,
-#       branch, sha, run_id, url, conclusion, jobs: [{name, conclusion}]}
+#       branch, sha, run_id, url, conclusion, jobs: [{name, conclusion,
+#       queued_seconds, run_seconds}]} (the times where the provider gives
+#       them, #954)
 #       (run_id, url, conclusion null when no run concluded; with a "why"
 #       when CI gave no verdict). Exit 0 the run concluded success; 7 red:
 #       it concluded failure or timed_out (the suite failed or hung); 19 no
@@ -101,6 +103,11 @@
 #       pushed or dispatched and the record is green with reused: ID,
 #       relied_on {run_id, url, sha: W} and a why naming that run. Otherwise
 #       the gate runs, logging "not reusing run ID: <why>" on stderr.
+#       --reuse-tree (#953, ADR 0006; end-gate.sh passes it) looks for such a
+#       run itself: the newest of FILE's 50 recent runs that concluded success
+#       on a commit of $CI_DIR with SHA's tree and passes the --reuse-run
+#       tests (never a selection) is the record, as above; with none, the
+#       gate runs.
 #       A run short of runners (#258) is no verdict yet: when its only jobs
 #       that did not pass were cancelled with GitHub's "not acquired by
 #       Runner" annotation (read through gh api
@@ -218,6 +225,7 @@ set -euo pipefail
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 # shellcheck source=lib/capabilities-lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib/capabilities-lib.sh"
+. "$(cd "$(dirname "$0")" && pwd)/lib/ci-job-times.sh"
 HOST_FILE=${ARTISAN_HOME:-$CFG/artisan-agent}/host.json
 
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -352,11 +360,11 @@ ci() { "$CI_PROVIDER_SH" ${CI_PROVIDER:+--provider "$CI_PROVIDER"} --repo "$CI_R
 # RATE_KIND is "rate-limited" once a rate limit decided the gate's outcome.
 CI_POLL=60 NO_BUDGET= CI_RATE_MIN=300 RATE_LIMITED='[]' RATE_KIND= RATE_LAST=0
 record() { # run-json why
-  jq -nc --argjson r "$1" --arg why "$2" --arg wf "$CI_WF" --arg b "$CI_BRANCH" --arg sha "$CI_SHA" \
+  jq -nc --argjson r "$(with_job_times "$1")" --arg why "$2" --arg wf "$CI_WF" --arg b "$CI_BRANCH" --arg sha "$CI_SHA" \
     --argjson rr "$RUNNER_RERUNS" --argjson rl "$RATE_LIMITED" --arg kind "$RATE_KIND" '
     {mode: "ci", tier: "ci", workflow: $wf, branch: $b, sha: $sha,
      run_id: ($r.id // null), url: ($r.url // null), conclusion: ($r.conclusion // null),
-     jobs: [($r.jobs // [])[] | {name, conclusion}]}
+     jobs: [($r.jobs // [])[] | {name, conclusion} + (if has("queued_seconds") then {queued_seconds, run_seconds} else {} end)]}
     + (if $rr == [] then {} else {runner_reruns: $rr} end)
     + (if $rl == [] then {} else {rate_limited: $rl} end)
     + (if $kind == "" then {} else {kind: $kind} end)
@@ -433,17 +441,28 @@ skippable() {
   return "$ok"
 }
 
-# green_ancestor: the newest successful run of the workflow whose head SHA is
-# an ancestor of the candidate, as the run's JSON; empty when there is none.
+# may_be_selection run-id sha: 0 when the run may have run a selection (#952):
+# the workflow at sha declares tests and the run doesn't show it, empty. A
+# workflow that can't be read at sha declares nothing.
+may_be_selection() {
+  local defaults="" params=""
+  defaults=$(ci param-defaults "$CI_DIR" "$2" 2>/dev/null) || return 1
+  jq -e '.defaults | has("tests")' <<<"$defaults" >/dev/null 2>&1 || return 1
+  params=$(ci run-params "$1" 2>/dev/null) || return 0
+  ! jq -e '.tests == ""' <<<"$params" >/dev/null 2>&1
+}
+
+# green_ancestor: the newest successful full run of the workflow whose head SHA
+# is an ancestor of the candidate, as the run's JSON; empty when there is none.
 green_ancestor() {
-  local runs="" sha=""
+  local runs="" sha="" id=""
   runs=$(ci list-runs --limit 50 2>/dev/null) || return 0
-  for sha in $(jq -r '.[] | select(.conclusion == "success") | .sha' <<<"$runs" 2>/dev/null); do
-    if git -C "$CI_DIR" merge-base --is-ancestor "$sha" "$CI_SHA" 2>/dev/null; then
-      jq -c --arg sha "$sha" '[.[] | select(.conclusion == "success" and .sha == $sha)] | first' <<<"$runs"
-      return 0
-    fi
-  done
+  while read -r id sha; do
+    git -C "$CI_DIR" merge-base --is-ancestor "$sha" "$CI_SHA" 2>/dev/null || continue
+    may_be_selection "$id" "$sha" && continue
+    jq -c --argjson id "$id" '.[] | select(.id == $id)' <<<"$runs"
+    return 0
+  done < <(jq -r '.[] | select(.conclusion == "success") | "\(.id) \(.sha)"' <<<"$runs" 2>/dev/null)
 }
 
 # reusable_run run-id sha: the run's JSON when the merge gate may count it as
@@ -463,6 +482,11 @@ reusable_run() {
     || { echo "it is not green for ${w:0:12}"; return 1; }
   params=$(ci run-params "$id") || { echo "$params"; return 1; }
   defaults=$(ci param-defaults "$CI_DIR" "$w") || { echo "$defaults"; return 1; }
+  # A worker's run may be a selection (#952): a workflow that takes tests must
+  # show it, empty, for the run to count as full.
+  if jq -e '.defaults | has("tests")' <<<"$defaults" >/dev/null && ! jq -e 'has("tests")' <<<"$params" >/dev/null; then
+    echo "its name doesn't show tests, which $(jq -r .source <<<"$defaults") declares, so it may have run a selection"; return 1
+  fi
   while IFS=$'\t' read -r key val; do
     [ -n "$key" ] || continue
     def=$(jq -er --arg k "$key" '.defaults | if has($k) then .[$k] else error end' <<<"$defaults" 2>/dev/null) \
@@ -485,8 +509,21 @@ try_reuse() {
     | jq -c --argjson r "$run" --arg sha "$CI_SHA" '.sha = $sha | . + {reused: $r.id, relied_on: {run_id: $r.id, url: $r.url, sha: $r.sha}}'
 }
 
+# try_reuse_tree: try_reuse on each recent green run of the candidate's tree,
+# newest first (#953); 1 when none counts.
+try_reuse_tree() {
+  local runs="" tree="" id="" sha=""
+  tree=$(git -C "$CI_DIR" rev-parse -q --verify "$CI_SHA^{tree}") || return 1
+  runs=$(ci list-runs --limit 50 2>/dev/null) || return 1
+  while read -r id sha; do
+    [ "$(git -C "$CI_DIR" rev-parse -q --verify "$sha^{tree}" 2>/dev/null)" = "$tree" ] || continue
+    try_reuse "$id" "$sha" && return 0
+  done < <(jq -r '.[] | select(.conclusion == "success") | "\(.id) \(.sha)"' <<<"$runs" 2>/dev/null)
+  return 1
+}
+
 # try_skip PATTERN...: when only allowlisted paths changed since the last
-# green run, print the green record and return 0; 1 means run CI.
+# green full run, print the green record and return 0; 1 means run CI.
 try_skip() {
   local green="" base="" path="" changed="" n=0
   [ $# -gt 0 ] || return 1
@@ -692,7 +729,7 @@ rate_limited_out() {
 CI_BASE=
 cmd_ci() {
   local drc=0 timeout=30 run="" id="" view="" deadline=0 poll=0 poll_start=0 conclusion="" resume=0 allowed=""
-  local reuse_run="" reuse_sha=""
+  local reuse_run="" reuse_sha="" reuse_tree=0
   local window=0 red="" infra="" attempt="" w="" start_minutes="" start_by=0 seen_run=""
   local -a skip=()
   while [ $# -gt 0 ]; do
@@ -710,6 +747,7 @@ cmd_ci() {
       --resume) resume=1; shift ;;
       --reuse-run) [ $# -ge 2 ] || usage; reuse_run=$2; shift 2 ;;
       --reuse-sha) [ $# -ge 2 ] || usage; reuse_sha=$2; shift 2 ;;
+      --reuse-tree) reuse_tree=1; shift ;;
       --runner-waits) [ $# -ge 2 ] || usage; CI_RUNNER_WAITS=$2; shift 2 ;;
       --start-minutes) [ $# -ge 2 ] || usage; start_minutes=$2; shift 2 ;;
       --poll-seconds) [ $# -ge 2 ] || usage; CI_POLL=$2; shift 2 ;;
@@ -737,6 +775,7 @@ cmd_ci() {
 
   if [ "$resume" -eq 0 ]; then
     if try_reuse "$reuse_run" "$reuse_sha"; then return 0; fi
+    if [ "$reuse_tree" -eq 1 ] && try_reuse_tree; then return 0; fi
     if try_skip ${skip[@]+"${skip[@]}"}; then return 0; fi
     if ! ci push-branch "$CI_DIR" "$CI_REMOTE" "$CI_SHA" "$CI_BRANCH" >/dev/null 2>&1; then
       no_runner "could not push $CI_BRANCH to $CI_REMOTE for $CI_SHA"
@@ -1018,6 +1057,7 @@ base_check() {
       # A test named in the log is a real failure, never marked flaky (#458).
       bsteps=$(failed_step_summary "$(jq -r .id <<<"$brun")" | jq -c --argjson bt "$btests" 'if ($bt.total // 0) > 0 then .flaky = false else . end') ;;
   esac
+  [ -z "${rr:-}" ] || rr=$(with_job_times "$rr")
   # The same test: the same job and name (its line may move with the change).
   out=$(jq -c --arg rc "$rconc" --arg bc "$bconc" --argjson ra "$((att0 + 1))" --argjson rr "${rr:-null}" \
       --argjson b "$brun" --argjson bt "$btests" --argjson bs "$bsteps" --arg bu "$bunjudged" --arg rw "$rwhy" --arg rerunid "$newid" --arg bsha "$CI_BASE" --arg bb "$bbranch" '
@@ -1037,7 +1077,7 @@ base_check() {
                    conclusion: (if $bc == "" then null else $bc end), failing_tests: $bt}
                    + $bs
                    + (if $bu == "" then {} else {unjudged: $bu} end))}}
-    | if $v == "flaky" then .conclusion = "success" | .jobs = (if $rr == null then .jobs else [($rr.jobs // [])[] | {name, conclusion}] end)
+    | if $v == "flaky" then .conclusion = "success" | .jobs = (if $rr == null then .jobs else [($rr.jobs // [])[] | {name, conclusion} + (if has("queued_seconds") then {queued_seconds, run_seconds} else {} end)] end)
       elif $v == "new" and $bred and $theirs != [] then
         .failing_tests = {tests: $new, total: ($new | length), truncated: false, also_on_base: (($mine | length) - ($new | length))}
       else . end' <<<"$red")

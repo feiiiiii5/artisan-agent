@@ -45,6 +45,16 @@ merge_1() {
 
 ci_branches() { git -C "$ORIGIN" for-each-ref --format='%(refname:short)' 'refs/heads/ci/'; }
 
+test_mg_the_ci_gates_record_gives_each_jobs_queue_and_run_seconds() {
+  setup_ci
+  printf '{"bash 5.2": [12, 250], "bash 3.2": [240, 260]}' >"$FAKE_GH_DIR/ci-job-times"
+  verified_ticket
+  merge_1
+  assert_eq 0 "$MERGE_STATUS" "merge: $(cat "$TEST_TMPDIR/merge.err")"
+  assert_eq '["bash 5.2",12,250] ["bash 3.2",240,260]' \
+    "$(state_get '.tickets["1"].suite.jobs[] | [.name, .queued_seconds, .run_seconds] | tojson' | tr '\n' ' ' | sed 's/ $//')"
+}
+
 test_mg_a_green_ci_run_for_the_merge_commit_records_the_merge_and_no_suite_runs_here() {
   setup_ci
   verified_ticket
@@ -1132,6 +1142,60 @@ test_mg_reuse_a_run_whose_name_shows_macos_false_runs_the_gate() {
   dispatched || fail "a run that left the macOS jobs out was reused"
   assert_eq "null 9001" "$(jq -r '"\(.reused // null) \(.run_id)"' <<<"$SK_OUT")"
   assert_contains "$(cat "$TEST_TMPDIR/skip.err")" "not reusing run 9100: its name shows macos=false"
+}
+
+# #952: a worker's run that ran a selection is never counted as full, whether
+# its name shows the tests input or leaves it out.
+declare_tests_input() { # [title]
+  setup_reuse "" success "$1"
+  git_quiet -C "$SK_DIR" checkout agent/1
+  sed -i.bak 's/^    inputs:$/    inputs:\n      tests:\n        default: '"''"'/' "$SK_DIR/.github/workflows/ci.yml"
+  rm "$SK_DIR/.github/workflows/ci.yml.bak"
+  git_quiet -C "$SK_DIR" commit -am "tests input"
+  RU_W=$(git -C "$SK_DIR" rev-parse HEAD)
+  jq --arg sha "$RU_W" '.headSha = $sha' "$FAKE_GH_DIR/run-9100.json" >"$FAKE_GH_DIR/run.tmp" && mv "$FAKE_GH_DIR/run.tmp" "$FAKE_GH_DIR/run-9100.json"
+  git_quiet -C "$SK_DIR" checkout -
+  git_quiet -C "$SK_DIR" merge --no-ff --no-edit agent/1
+  SK_SHA=$(git -C "$SK_DIR" rev-parse HEAD)
+}
+
+test_mg_reuse_a_selected_run_is_not_counted_as_full() {
+  local title=""
+  for title in "ci (macos=true, tests=a.test.sh)" "ci (macos=true)"; do
+    rm -rf "$TEST_TMPDIR"/*
+    declare_tests_input "$title"
+    skip_gate --reuse-run 9100 --reuse-sha "$RU_W"
+    dispatched || fail "a run named '$title' was reused"
+    assert_eq null "$(jq -r '.reused // null' <<<"$SK_OUT")" "$title"
+  done
+}
+
+test_mg_reuse_a_run_whose_name_shows_an_empty_tests_input_is_full() {
+  declare_tests_input "ci (macos=true, tests=)"
+  skip_gate --reuse-run 9100 --reuse-sha "$RU_W"
+  assert_eq 9100 "$(jq -r .reused <<<"$SK_OUT")" "$SK_OUT"
+}
+
+# The release skip (#168) rides over a green run, so that run must show it ran
+# in full too (#952): otherwise a selection vouches for the merge through it.
+# The candidate differs from the worker's run only by CHANGELOG.md.
+test_mg_skip_over_a_selected_run_runs_the_gate() {
+  local title=""
+  for title in "ci (macos=true, tests=a.test.sh)" "ci (macos=true)"; do
+    rm -rf "$TEST_TMPDIR"/*
+    declare_tests_input "$title"
+    skip_commit CHANGELOG.md
+    skip_gate "${SKIP_PATHS[@]}" --reuse-run 9100 --reuse-sha "$RU_W"
+    dispatched || fail "skipped over a run named '$title': $SK_OUT"
+    assert_eq null "$(jq -r '.skipped // null' <<<"$SK_OUT")" "$title"
+  done
+}
+
+test_mg_skip_over_a_run_whose_name_shows_an_empty_tests_input_skips() {
+  declare_tests_input "ci (macos=true, tests=)"
+  skip_commit CHANGELOG.md
+  skip_gate "${SKIP_PATHS[@]}"
+  assert_eq "true 9100" "$(jq -r '"\(.skipped) \(.relied_on.run_id)"' <<<"$SK_OUT")" "$SK_OUT"
 }
 
 test_mg_reuse_a_green_run_of_another_workflow_runs_the_gate() {

@@ -63,12 +63,13 @@ miss_probe() {
   return "$rc"
 }
 
-# find_miss tip caught-at log tests-json: a red full suite on tip (caught_at
+# find_miss tip caught-at log tests-json [ci]: a red full suite on tip (caught_at
 # end or merge; log names its log or run) is a miss when a ticket merged on
 # its selection since the last full green run. Nothing when it isn't, or a
-# miss is already recorded for tip.
+# miss is already recorded for tip. A red from CI (a merge gate's base check,
+# or "ci": the end suite there, #953) is first confirmed here.
 find_miss() {
-  local tip="$1" at="$2" log="$3" tests="$4" good= tickets= lo=-1 hi= mid= c= wt= t= test= with=
+  local tip="$1" at="$2" log="$3" tests="$4" from="${5:-}" good= tickets= lo=-1 hi= mid= c= wt= t= test= with=
   [ "$(get --arg tip "$tip" 'any((.misses // [])[]; .tip == $tip)')" = false ] || return 0
   good=$(last_full_green "$tip")
   [ -n "$good" ] || return 0
@@ -82,12 +83,12 @@ find_miss() {
   [ "$at" = end ] && MISS_SPLIT_EVENT=end-split || MISS_SPLIT_EVENT=merge-split
   wt=$(integration_worktree)
   MISS_KEEP=$(miss_untracked)
-  # A merge gate's red base came from CI: the split runs here, so the tip must
-  # fail here too, or no probe can name a ticket and it stays a plain red base.
-  if [ "$at" != end ]; then
+  # A red that came from CI: the split runs here, so the tip must fail here
+  # too, or no probe can name a ticket and it stays a plain red.
+  if [ "$at" != end ] || [ "$from" = ci ]; then
     integration_at "$wt" "$tip" || return 0
     if miss_probe "$tip" "${tip:0:7}"; then
-      echo "the full suite passes here on ${tip:0:7}: the red base is not split as a miss" >&2
+      echo "the full suite passes here on ${tip:0:7}: the red from CI is not split as a miss" >&2
       return 0
     fi
   fi

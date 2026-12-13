@@ -34,8 +34,8 @@
 #                              finds the run (find-run) and cancels it (#591).
 #                              Any failure says why on stderr
 #                              The merge gate's parameters (#842): tests=T, the
-#                              test files an all-low batch selected, separated
-#                              by spaces, for a workflow that declares a
+#                              test files an all-low batch (or a worker's
+#                              hand-in, #952) selected, separated by spaces, for a workflow that declares a
 #                              `tests` input. The workflow runs the full suite
 #                              when the input is empty or absent. A gate passes
 #                              it only when param-defaults lists `tests`; a
@@ -70,7 +70,7 @@
 #                              it
 #   manual-start-check FILE    0 when the workflow definition FILE can be
 #                              started by hand; 1, with why on stdout, when not
-#   capabilities               {provider, rerun_failed, test_report,
+#   capabilities               {provider, rerun_failed, job_times, test_report,
 #                              infra_signals, runner_signals, api_budget}
 #
 # Setup operations, for the CI skill; each takes the checkout DIR and writes
@@ -133,6 +133,9 @@
 # a run whose jobs were cancelled with none failed viewed as cancelled (no
 # verdict), and a fixed poll with no API wait:
 #   rerun-failed ID            rerun only the failed work on the same run
+#   job-times ID               [{id, queued_seconds, run_seconds}] for the
+#                              jobs that ran to a verdict (#954); without it
+#                              the CI records carry no job times
 #   test-report ID             structured test lines, "<job>\t\t<line>"
 #   infra-failure < VIEW       {infrastructure, flaky, failed_steps}
 #   step-summary ID            {failed_steps, flaky}

@@ -77,9 +77,15 @@
 #       state.sh decide <run-dir> <id> retry|bypass (bypass: cut it without
 #       the setup).
 #   end-gate.sh suite <run-dir>
-#       the full suite (the plan's suite_command) on the integration branch's
-#       tip, in the integration worktree at suite priority (merge-gate.sh
-#       local), before cut (#840). Records {tip, passed, log, at} as
+#       the full suite on the integration branch's tip, before cut (#840).
+#       With a gate workflow recorded (ci_gate.workflow) it is on CI
+#       (merge-gate.sh ci --reuse-tree, #953, ADR 0006): a passed full run of
+#       that workflow on the tip's tree is recorded with its run id and
+#       nothing runs, else the workflow runs on a ci/<run-id>-end-* branch;
+#       exit 19 when CI gives no verdict, which records nothing. With none,
+#       the plan's suite_command runs in the integration worktree at suite
+#       priority (merge-gate.sh local). Records {tip, passed, log, at} (on CI
+#       also run_id, url) as
 #       end_gate.suite; run again after a new merge, since cut wants a green
 #       result for the tip as it is now. Skipped (prints it) when that result
 #       is already green for this tip. Exit 0 green, 7 red, 6 when the end gate
@@ -491,7 +497,7 @@ need_suite_green() {
 }
 
 # Runs the suite for the tip unless a green result already stands for it.
-# 0 green (or nothing to run), 7 red.
+# 0 green (or nothing to run), 7 red, 19 no verdict from CI.
 suite_run() {
   local wt= ib= tip= suite= log= rc=0
   suite=$(get -r '.plan.suite_command // ""')
@@ -499,9 +505,12 @@ suite_run() {
   tip=$(suite_tip)
   [ -n "$tip" ] || die "no integration branch tip to run the suite on"
   if [ "$(suite_state)" = green ]; then echo "the full suite is already green on ${tip:0:7}"; return 0; fi
-  wt=$(integration_worktree); ib=$(integration_branch)
-  priority_init || exit 1
+  ib=$(integration_branch)
+  # Also on CI: a red run's split resets this worktree.
+  wt=$(integration_worktree)
   [ -z "$(git -C "$wt" status --porcelain)" ] || die "the integration worktree $wt has uncommitted changes"
+  if [ -n "$(ci_setting workflow)" ]; then suite_on_ci "$tip" "$suite" "$ib"; return $?; fi
+  priority_init || exit 1
   integration_at "$wt" "$tip"
   mkdir -p "$RUN_DIR/merges"
   log="$RUN_DIR/merges/end-suite-${tip:0:7}.log"
@@ -515,6 +524,35 @@ suite_run() {
   return 7
 }
 
+# suite_on_ci tip suite branch: the end suite from the gate workflow (#953,
+# ADR 0006): a passed full run on the tip's tree, else a run of the tip now.
+suite_on_ci() {
+  local tip="$1" suite="$2" ib="$3" minutes= out= log= rc=0 tests= p=
+  minutes=$(ci_setting timeout_minutes)
+  mkdir -p "$RUN_DIR/merges"
+  log="merges/end-suite-${tip:0:7}.log"
+  out=$("$SCRIPT_DIR/merge-gate.sh" ci --reuse-tree --repo "$(run_repo)" --workflow "$(ci_setting workflow)" \
+    --branch "ci/$RUN_ID-end-${tip:0:7}-$(state_now)" --sha "$tip" --dir "$MAIN" --timeout-minutes "${minutes:-30}" \
+    --runner-waits "$(runner_waits)" --start-minutes "$(ci_start_minutes)" \
+    --poll-seconds "$(ci_gate_number poll_seconds 60)" --rate-threshold "$(ci_gate_number rate_limit_threshold 300)" \
+    --provider "$(ci_provider)") || rc=$?
+  printf '%s\n' "$out" >"$RUN_DIR/$log"
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 7 ]; then
+    echo "no verdict on the full suite for ${tip:0:7} from CI: $(jq -r '.why // empty' <<<"$out" 2>/dev/null); end-gate.sh suite $RUN_DIR runs it again" >&2
+    return 19
+  fi
+  apply '.end_gate.suite = {tip: $tip, command: $suite, passed: ($rc == 0), log: $log, at: $now,
+      run_id: $r.run_id, url: $r.url}
+    | event({event: "end-suite", tip: $tip, passed: ($rc == 0), log: $log, run_id: $r.run_id}; $now)' \
+    --arg tip "$tip" --arg suite "$suite" --arg log "$log" --argjson rc "$rc" --argjson r "$out"
+  if [ "$rc" -eq 0 ]; then echo "the full suite is green on ${tip:0:7} ($ib): CI run $(jq -r .run_id <<<"$out")"; return 0; fi
+  echo "the full suite is red on ${tip:0:7} ($ib): CI run $(jq -r '.url // .run_id' <<<"$out")" >&2
+  tests=$(jq -c '[(.failing_tests.tests // [])[] | [.where, .name] | map(select(. != null)) | join(" ")
+    | select(. != "")][:20]' <<<"$out")
+  find_miss "$tip" end "$log" "$tests" ci
+  return 7
+}
+
 cmd_suite() {
   [ $# -eq 1 ] || usage
   open_run "$1"
@@ -525,6 +563,8 @@ cmd_suite() {
   suite_run
 }
 
+# ", CI run <url>" when the recorded result is a CI run's (#953).
+suite_run_note() { get -r '.end_gate.suite.url // empty | ", CI run \(.)"'; }
 # The packet's section on it: the result and the tip it ran on.
 suite_section() {
   local st= tip= suite=
@@ -535,8 +575,8 @@ suite_section() {
   if [ -z "$suite" ]; then echo "The plan has no suite command, so no full suite ran before the PRs."; return 0; fi
   st=$(suite_state)
   case "$st" in
-    green) echo "**Green** on \`${tip:0:7}\`, the integration tip now (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`). \`cut\` is allowed." ;;
-    red) echo "**Red** on \`${tip:0:7}\`, the integration tip now (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`). No PR is cut until a fix merges and \`end-gate.sh suite\` passes." ;;
+    green) echo "**Green** on \`${tip:0:7}\`, the integration tip now (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`$(suite_run_note)). \`cut\` is allowed." ;;
+    red) echo "**Red** on \`${tip:0:7}\`, the integration tip now (\`$suite\`, log \`$(get -r '.end_gate.suite.log')\`$(suite_run_note)). No PR is cut until a fix merges and \`end-gate.sh suite\` passes." ;;
     stale) echo "**Not run on the tip.** It last ran on \`$(get -r '.end_gate.suite.tip[0:7]')\` ($(get -r 'if .end_gate.suite.passed then "green" else "red" end')); the integration tip now is \`${tip:0:7}\`. \`cut\` waits for \`end-gate.sh suite\`." ;;
     *) echo "**Not run.** The integration tip is \`${tip:0:7}\`; \`cut\` waits for \`end-gate.sh suite\`." ;;
   esac

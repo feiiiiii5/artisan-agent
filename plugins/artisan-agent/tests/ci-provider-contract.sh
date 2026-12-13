@@ -322,3 +322,14 @@ test_contract_checklist_items_are_the_tables_rows_as_json_and_change_nothing() {
   done < <(jq -r '.[] | "| \(.item) | \(.status) | \(.how) | `${CLAUDE_PLUGIN_ROOT}/references/ci.md#\(.anchor)` |"' <<<"$items")
   assert_eq "$before" "$(contract_files "$d")"
 }
+
+# Job times are an optional provider feature (#954): a provider without them
+# exits 64, and the CI records then carry none.
+test_contract_job_times_gives_each_finished_jobs_seconds_when_supported() {
+  fixture_setup
+  local id="" t=""
+  id=$(contract_start green)
+  [ "$(cp_ capabilities | jq -r .job_times)" = true ] || return 0
+  t=$(cp_ job-times "$id") || fail "job-times failed"
+  assert_eq true "$(jq 'type == "array" and all(.[]; has("id") and has("queued_seconds") and has("run_seconds"))' <<<"$t")"
+}

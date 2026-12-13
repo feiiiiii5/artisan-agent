@@ -12,6 +12,7 @@
 # Usage:
 #   worker-ci.sh run [--dir D] [--branch B] [--repo O/N] [--remote R]
 #                    [--timeout-minutes M] [--wait-run ID] [--full-suite]
+#                    [--base REF]
 #       --full-suite (worker-suite.sh, with no suite host, #543) runs the
 #       gate workflow even when this machine can run every check.
 #       push B (default: D's current branch; D defaults to the top of the
@@ -26,6 +27,18 @@
 #       record as JSON:
 #         {workflow, branch, sha, tree, run_id, url, conclusion, jobs,
 #          inputs, full, checks, started_at, finished_at, minutes}
+#       Each job is {name, conclusion}, with queued_seconds and run_seconds
+#       (#954) where the provider gives them.
+#       Test selection (ADR 0008, #952): with test_selection on, a
+#       selected_tests_command recorded and a workflow that declares a tests
+#       input at the tip, the floor of REF...tip (lib/floor-lib.sh; REF is
+#       --base, else the run state's integration.branch) is dispatched as
+#       tests=, the files separated by spaces; inputs holds it and the record
+#       adds selection: {base, files}. An empty floor dispatches nothing and
+#       exits 0 with skipped: "no tests selected", except when a check is
+#       CI-only, which needs a run: that one runs in full. So does a floor
+#       file with a space in its path. A worker_inputs that sets tests is sent
+#       as configured, with no floor.
 #       full is true when inputs is empty, a record only: the merge gate
 #       reads the run itself before reusing it (merge-gate.sh ci
 #       --reuse-run, #212); checks are the CI-only checks it stood
@@ -64,6 +77,9 @@ usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 die() { printf 'worker-ci.sh: %s\n' "$*" >&2; exit 1; }
 
 command -v jq >/dev/null 2>&1 || die "jq is required but was not found on PATH"
+# shellcheck source=lib/floor-lib.sh
+. "$SCRIPT_DIR/lib/floor-lib.sh"
+. "$SCRIPT_DIR/lib/ci-job-times.sh"
 
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -75,7 +91,7 @@ ci() { "$SCRIPT_DIR/ci-provider.sh" ${CI_PROVIDER:+--provider "$CI_PROVIDER"} --
 cmd_run() {
   local dir="" branch="" repo="" remote=origin timeout="" cfg="" wf="" inputs="" ci="" sha="" tree=""
   local run="" id="" deadline=0 poll=${ARTISAN_CI_POLL_SECONDS:-60} conclusion="" started="" f=""
-  local wait_run="" full_suite=0
+  local wait_run="" full_suite=0 base="" selection=null defaults="" skipped=""
   local -a params=()
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -85,6 +101,7 @@ cmd_run() {
       --remote) [ $# -ge 2 ] || usage; remote=$2; shift 2 ;;
       --timeout-minutes) [ $# -ge 2 ] || usage; timeout=$2; shift 2 ;;
       --full-suite) full_suite=1; shift ;;
+      --base) [ $# -ge 2 ] || usage; base=$2; shift 2 ;;
       --wait-run) [ $# -ge 2 ] || usage; wait_run=$2; shift 2 ;;
       *) usage ;;
     esac
@@ -114,21 +131,43 @@ cmd_run() {
   CI_REPO=$repo
   sha=$(git -C "$dir" rev-parse --verify "refs/heads/$branch^{commit}") || die "no branch $branch in $dir"
   tree=$(git -C "$dir" rev-parse "$sha^{tree}")
+
+  floor_selection "$dir" "$base" "$sha"
+  if [ -n "$SEL_STATE" ] && [ "$(jq 'has("tests")' <<<"$inputs")" = false ]; then
+    defaults=$(ci param-defaults "$dir" "$sha") || defaults=
+    if ! jq -e '.defaults | has("tests")' <<<"$defaults" >/dev/null 2>&1; then
+      echo "worker-ci.sh: $wf declares no tests input at ${sha:0:12}, so it runs the full suite" >&2
+    elif [ "$SEL_STATE" = empty ]; then
+      [ "$ci" != '[]' ] || skipped="no tests selected"
+    elif jq -e 'all(test("\\s") | not)' <<<"$SEL_FILES" >/dev/null; then
+      selection=$(jq -nc --arg b "$SEL_BASE" --argjson f "$SEL_FILES" '{base: $b, files: $f}')
+      inputs=$(jq -c --argjson f "$SEL_FILES" '. + {tests: ($f | join(" "))}' <<<"$inputs")
+    fi
+  fi
   while IFS= read -r f; do [ -z "$f" ] || params+=("$f"); done < <(jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$inputs")
 
   # record run-json why: the run's record.
   record() {
-    jq -nc --argjson r "$1" --arg why "$2" --arg wf "$wf" --arg b "$branch" --arg sha "$sha" --arg tree "$tree" \
-      --argjson in "$inputs" --argjson ci "$ci" --arg s "$started" --arg f "$(now_iso)" '
+    jq -nc --argjson r "$(with_job_times "$1")" --arg why "$2" --arg wf "$wf" --arg b "$branch" --arg sha "$sha" --arg tree "$tree" \
+      --argjson in "$inputs" --argjson ci "$ci" --argjson sel "$selection" --arg s "$started" --arg f "$(now_iso)" '
       def secs: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
       {workflow: $wf, branch: $b, sha: $sha, tree: $tree,
        run_id: ($r.id // null), url: ($r.url // null), conclusion: ($r.conclusion // null),
-       jobs: [($r.jobs // [])[] | {name, conclusion}],
+       jobs: [($r.jobs // [])[] | {name, conclusion} + (if has("queued_seconds") then {queued_seconds, run_seconds} else {} end)],
        inputs: $in, full: ($in == {}), checks: $ci, started_at: $s, finished_at: $f,
        minutes: (if $r.created_at and $r.updated_at
                  then ((($r.updated_at | secs) - ($r.created_at | secs)) / 60 * 10 | ceil) / 10 else null end)}
+      + (if $sel == null then {} else {selection: $sel} end)
       + (if $why == "" then {} else {why: $why} end)'
   }
+
+  if [ -n "$skipped" ]; then
+    echo "worker-ci.sh: $skipped: the floor of $SEL_BASE...$branch is empty, so nothing is dispatched" >&2
+    started=$(now_iso)
+    selection=$(jq -nc --arg b "$SEL_BASE" '{base: $b, files: []}')
+    record '{}' "$skipped" | jq -c --arg s "$skipped" '. + {full: false, skipped: $s}'
+    return 0
+  fi
 
   started=$(now_iso)
   if [ -n "$wait_run" ]; then
