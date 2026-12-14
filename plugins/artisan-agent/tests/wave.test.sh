@@ -1036,7 +1036,7 @@ test_the_restart_cap_comes_from_the_config() {
 # exits cleanly: no restart, no decision, the ticket still queued.
 test_an_orchestrator_of_a_paused_run_exits_cleanly_without_a_restart() {
   setup_wave
-  printf '"$SCRIPTS/lever.sh" pause "$R" --why release >/dev/null\n' >"$TEST_TMPDIR/pause.sh"
+  printf '"$S/lever.sh" pause "$R" --why release >/dev/null\n' >"$TEST_TMPDIR/pause.sh"
   export ORCH_BEFORE="$TEST_TMPDIR/pause.sh"
   RESTARTS=2 exit_wave
   assert_contains "$STATUS_OUT" "next: parked"
