@@ -28,7 +28,10 @@ YML
 }
 
 ready() { # [gates-json]
-  setup_end "${1:-[{\"kind\": \"end\"\}]}"
+  # The default sits in a variable: bash 3.2 keeps the backslash of an escaped
+  # brace inside "${1:-...}", which made the gates JSON invalid on macOS.
+  local gates='[{"kind": "end"}]'
+  setup_end "${1:-$gates}"
   release_config
   "$E" open "$RUN_DIR" >/dev/null
 }
