@@ -68,6 +68,16 @@
 #       pause counts from the moment it is asked. 6: resume with no pause.
 #       All six queue in levers/req-<n>.json and are applied by a sweep: at
 #       once, or the orchestrator's next while it holds the lock.
+#   lever.sh fast-track <run-dir> <ticket> --model M --estimate-usd N
+#                [urgent's options] [--requeue] [--why W]
+#       one approval (#911): pause the run and send the ticket as urgent does,
+#       on the urgent slot. --requeue stops every worker in flight and queues
+#       its ticket again, as steer does (no attempt charged, work kept as WIP).
+#       6: what urgent refuses, or a fast-track still open; nothing is paused.
+#   lever.sh fast-track-finish <run-dir> <ticket> [--timeout-minutes N]
+#       once its end gate is approved and its PR cut: end-gate.sh urgent-merge
+#       and urgent-finish, then resume and relaunch (or launch). A pause made
+#       before the fast-track stays. Exits as the step that failed; run again.
 #   lever.sh pending <run-dir>
 #       the urgent tickets still to dispatch, one per line (the orchestrator
 #       reads this after every sweep).
@@ -413,6 +423,83 @@ cmd_pause() { # pause|resume run-dir [--why W] [--by NAME]
   request "$kind" "$(jq -nc --arg by "$by" --argjson at "$(state_now)" '{by: $by, at: $at}')" "$why"
 }
 
+# One approval (#911): the urgent path, with a pause round it. Every check is
+# the urgent path's own, made before anything is paused or stopped.
+cmd_fast_track() {
+  open_run "${1:-}"
+  local t="${2:-}" requeue=0 why= by=Artisan open= keep=false rc=0 other= out=
+  local -a pass=()
+  [ -n "$t" ] || usage
+  shift 2
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --requeue) requeue=1; shift ;;
+      --why) [ $# -ge 2 ] || usage; why=$2; shift 2 ;;
+      --by) [ $# -ge 2 ] || usage; by=$2; pass+=("$1" "$2"); shift 2 ;;
+      --approve) usage ;;
+      *) [ $# -ge 2 ] || usage; pass+=("$1" "$2"); shift 2 ;;
+    esac
+  done
+  [ -n "$why" ] || why="fast-track of #$t"
+  fields open keep -- "$STATE_JQ_DEFS"'[(fast_track_now($requests) | .ticket // ""), (pause_now($requests) != null)]' \
+    --argjson requests "$(state_lever_requests "$RUN_DIR")"
+  [ -z "$open" ] || refuse "#$open is being fast-tracked: finish it first (lever.sh fast-track-finish $RUN_DIR $open)"
+  # Refuses, before anything is paused, what lever.sh urgent refuses.
+  out=$(cmd_add urgent "$RUN_DIR" "$t" ${pass[@]+"${pass[@]}"}) || exit "$?"
+  printf '%s\n' "$out" | sed -n 1p
+  request pause "$(jq -nc --arg by "$by" --argjson at "$(state_now)" '{by: $by, at: $at}')" "$why" >/dev/null
+  request fast-track "$(jq -nc --arg t "$t" --arg by "$by" --argjson keep "$keep" '{ticket: $t, by: $by, keep_paused: $keep}')" "$why" >/dev/null
+  if [ "$requeue" -eq 1 ]; then
+    for other in $(get -r '.tickets | to_entries[] | select(.value.status == "in_flight" and .value.urgent != true) | .key'); do
+      (cmd_steer "$RUN_DIR" "$other" --note "Stopped so that #$t could be fast-tracked; carry on from the work on your branch.") \
+        || echo "lever.sh: warning: #$other was not requeued; steer it yourself (lever.sh steer)" >&2
+    done
+  fi
+  # While an orchestrator holds the lock, dispatching is its job.
+  run_sweep || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    echo "paused: the orchestrator records it and dispatches #$t on the urgent slot at its next sweep."
+    return 0
+  fi
+  [ "$rc" -eq 0 ] || exit "$rc"
+  "$SCRIPT_DIR/wave.sh" dispatch "$RUN_DIR" "$t" >/dev/null || rc=$?
+  case "$rc" in
+    0) echo "paused, and #$t is dispatched on the urgent slot. Next: wave.sh launch $RUN_DIR" ;;
+    9) echo "paused; #$t waits for the urgent slot." ;;
+    *) echo "lever.sh: paused and #$t recorded, but not dispatched; once fixed: wave.sh dispatch $RUN_DIR $t" >&2; exit "$rc" ;;
+  esac
+}
+
+# After the urgent end gate and its PR (#911): merge, sync main, resume and
+# relaunch. Safe to run again: each step done is skipped.
+cmd_fast_track_finish() {
+  open_run "${1:-}"
+  local t="${2:-}" open= keep= paused= status= rc=0 err=
+  [ -n "$t" ] || usage
+  shift 2
+  fields open keep paused status -- "$STATE_JQ_DEFS"'[(fast_track_now($requests) | .ticket // ""), (.fast_track.keep_paused // false),
+    (pause_now($requests) != null), (.tickets[$t].status // "")]' --arg t "$t" \
+    --argjson requests "$(state_lever_requests "$RUN_DIR")"
+  [ "$open" = "$t" ] || refuse "#$t is not being fast-tracked"
+  # Before anything outward: every step after the merge writes the state file.
+  run_sweep || { rc=$?; echo "lever.sh: an orchestrator holds the run; run this again once it has exited (idle: paused)" >&2; exit "$rc"; }
+  # Also after the sync, so a release that failed is tried again.
+  "$SCRIPT_DIR/end-gate.sh" urgent-merge "$RUN_DIR" "$t" "$@" || exit "$?"
+  if [ "$status" != merged ]; then
+    "$SCRIPT_DIR/end-gate.sh" urgent-finish "$RUN_DIR" "$t" || exit "$?"
+  fi
+  if [ "$keep" != true ] && [ "$paused" = true ]; then
+    request resume "$(jq -nc --argjson at "$(state_now)" '{at: $at}')" "fast-track of #$t shipped" >/dev/null
+  fi
+  err=$("$SCRIPT_DIR/wave.sh" relaunch "$RUN_DIR" --why "fast-track of #$t shipped" 2>&1) || rc=$?
+  # 6: none is running, so there is nothing to stop.
+  [ "$rc" -eq 6 ] || printf '%s\n' "$err"
+  [ "$rc" -ne 6 ] || { rc=0; "$SCRIPT_DIR/wave.sh" launch "$RUN_DIR" || rc=$?; }
+  [ "$rc" -eq 0 ] || exit "$rc"
+  request fast-track-done "$(jq -nc --arg t "$t" '{ticket: $t}')" "" >/dev/null
+  echo "fast-track of #$t finished$([ "$keep" != true ] || echo "; the run stays paused, as it was before"). Start wave.sh wait again."
+}
+
 cmd_pending() {
   open_run "${1:-}"
   get -r '.tickets | to_entries[] | select(.value.urgent == true and .value.status == "queued" and .value.held == null) | .key'
@@ -432,6 +519,8 @@ case "$cmd" in
   files) cmd_files "$@" ;;
   pause) cmd_pause pause "$@" ;;
   resume) cmd_pause resume "$@" ;;
+  fast-track) cmd_fast_track "$@" ;;
+  fast-track-finish) cmd_fast_track_finish "$@" ;;
   pending) [ $# -eq 1 ] || usage; cmd_pending "$@" ;;
   *) usage ;;
 esac

@@ -1258,7 +1258,8 @@ $reviews"
   esac
   echo "next: $next"
   get -r --argjson requests "$(state_lever_requests "$RUN_DIR")" \
-    "$STATE_JQ_DEFS"'pause_now($requests) | select(. != null) | pause_line(.)'
+    "$STATE_JQ_DEFS"'(pause_now($requests) | select(. != null) | pause_line(.)),
+      (fast_track_now($requests) as $f | select($f != null) | fast_track_line($f))'
   [ "$next" != launch ] || restart_line
   [ "$next" != decide ] || { exit_decision_lines; end_gate_setup_lines; }
   [ "$next" != parked ] || echo "$parked"

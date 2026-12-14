@@ -1,6 +1,6 @@
 # Levers on a running run
 
-How the Artisan changes a run that is already going (#76): **steering** a worker, **deciding** a waiting decision, **holding** a ticket, **pausing** dispatch, changing a **run number** or a ticket's **expected files**, **adding work**, and **urgent** tickets. Script: `${CLAUDE_PLUGIN_ROOT}/scripts/lever.sh`, with `wave.sh dispatch` and `end-gate.sh urgent-*`. Tested in `tests/levers.test.sh` and `tests/main-checkout.test.sh`. Skills cite this file rather than copying it.
+How the Artisan changes a run that is already going (#76): **steering** a worker, **deciding** a waiting decision, **holding** a ticket, **pausing** dispatch, **fast-tracking** a blocking fix, changing a **run number** or a ticket's **expected files**, **adding work**, and **urgent** tickets. Script: `${CLAUDE_PLUGIN_ROOT}/scripts/lever.sh`, with `wave.sh dispatch` and `end-gate.sh urgent-*`. Tested in `tests/levers.test.sh` and `tests/main-checkout.test.sh`. Skills cite this file rather than copying it.
 
 ## Steering
 
@@ -104,6 +104,28 @@ lever.sh urgent <run> <ticket> --model M --estimate-usd N [--title T] [--escalat
   | the Artisan merges the PR; then | `end-gate.sh urgent-finish <run> <t>` |
 
   `urgent-finish` merges `main` into the integration branch, runs the plan's **full suite** there (red undoes the merge, queues a decision, exit 7), marks the ticket merged and removes `in-run`. Then `wave.sh close <run> <t>` closes it on the tracker. A merge conflict with `main` gets the one `/artisan-agent:resolve-conflicts` try every merge gets: `urgent-finish` leaves the merge in progress, records it (`tickets.<t>.resolve`, with a `sync` block) and exits 11 naming the paths; then `wave.sh resolved <run> <t>` (adding `--gave-up` after UNRESOLVED) commits it and runs the full suite through the detached merge gate (exit 20 while it runs; `wave.sh merge <run> <t>` finishes it). Green marks the ticket shipped as above. A failed or already-used try, or a red suite, aborts or undoes the merge and queues an `exception` decision naming the ticket and paths (`wave.sh status` lists it); the urgent ticket is not blocked, its PR being merged.
+
+## Fast-track
+
+A fix that holds the run up ships to the default branch before the run carries on, on one approval of the Artisan's:
+
+```bash
+lever.sh fast-track <run> <ticket> --model M --estimate-usd N [urgent's options] [--requeue] [--why W]
+```
+
+It is the urgent path with a pause round it:
+
+1. The ticket becomes urgent (as `lever.sh urgent`, with the same refusals, checked before anything is paused) and the run is paused. Workers in flight finish; with `--requeue` each is stopped and its ticket queued again as `steer` does: no attempt charged, uncommitted work committed as WIP on its branch.
+2. It dispatches on the urgent slot, from `main`. While an orchestrator holds the lock, that orchestrator dispatches it at its next sweep; else the command runs `wave.sh dispatch`, and `wave.sh launch` follows.
+3. Once it passes verification: `end-gate.sh urgent-open`, the Artisan's `urgent-approve`, then `urgent-cut`, as for any urgent ticket.
+4. `lever.sh fast-track-finish <run> <ticket> [--timeout-minutes N]` does the rest:
+   - `end-gate.sh urgent-merge` merges the PR once every check on it has passed, then runs `end_gate.release_command` when one is recorded.
+   - `end-gate.sh urgent-finish` merges `main` into the integration branch and runs the full suite.
+   - It lifts the pause and runs `wave.sh relaunch`, or `wave.sh launch` when no orchestrator is running. Neither counts a restart. A pause made before the fast-track stays.
+
+   It exits as the step that failed (checks still running 19, conflicts 11, a red suite 7, the lock held 3). After fixing that, run it again; finished steps are skipped.
+
+`wave.sh status` shows `fast-track: #<t> at <step>; waits on <what>` until it has finished. The steps are dispatch, build, verify, end gate, PR, merge, sync and relaunch, plus blocked. The state file records them: `fast_track`, the ticket's status and `urgent_gates.<t>`. One fast-track is open at a time.
 
 ## Relaunching the orchestrator
 
