@@ -86,7 +86,7 @@ test_a_ticket_back_from_an_unparked_ci_gate_waits_for_the_gate_again() {
   merged_ticket_events
   set_state '.events |= .[:6] + [{seq: 7, at: 3000, event: "parked", reason: "ci", ticket: "10"},
       {seq: 8, at: 3600, event: "unparked", reason: "ci", ticket: "10"}]
-    | .tickets["10"].status = "returned"'
+    | .tickets["10"] += {status: "returned", evidence: {verdict: "pass", attempt: 1}}'
   assert_eq waiting_for_gate "$(stages json | jq -r '.tickets["10"].stage')"
 }
 
@@ -133,4 +133,162 @@ test_wave_status_and_report_carry_the_stage_view() {
   assert_contains "$out" "| #10 | building | 40 | worker pid $pid | 0 |"
   out=$(ARTISAN_NOW=4000 "$SCRIPTS/wave.sh" report "$RUN_DIR" 2>/dev/null)
   assert_eq "Time by stage: queued 10m, building 40m" "$(jq -r '.stages.summary' <<<"$out")"
+}
+
+# A ticket whose work is back, by what holds it (#978).
+status_view() { ARTISAN_NOW=4000 "$SCRIPTS/wave.sh" status "$RUN_DIR" 2>/dev/null || true; }
+
+returned_tickets() { # verified: 10 and 11 passed, 12 is being verified
+  set_state '.events = [{seq: 1, at: 1000, event: "integration"},
+      {seq: 2, at: 2000, event: "result", ticket: "10", attempt: 1},
+      {seq: 3, at: 2000, event: "result", ticket: "11", attempt: 1},
+      {seq: 4, at: 2000, event: "result", ticket: "12", attempt: 1},
+      {seq: 5, at: 2100, event: "verified", ticket: "10", attempt: 1, verdict: "pass"},
+      {seq: 6, at: 2100, event: "verified", ticket: "11", attempt: 1, verdict: "pass"}]
+    | .tickets["10", "11", "12"] += {status: "returned", attempts: 1}
+    | .tickets["10", "11"].evidence = {verdict: "pass", attempt: 1}'
+}
+
+test_a_verified_unmerged_ticket_shows_as_waiting_for_the_merge_gate_not_returned() {
+  init_run
+  returned_tickets
+  local out=
+  out=$(status_view)
+  assert_contains "$out" "| waiting for the merge gate |"
+  assert_contains "$out" "| verifying |"
+  assert_not_contains "$out" "| returned |"
+}
+
+test_a_ticket_behind_another_in_the_gate_names_it() {
+  init_run
+  returned_tickets
+  set_state '.events += [{seq: 7, at: 2200, event: "merge-gate", ticket: "10", tickets: ["10"], attempt: 1}]
+    | .merge_gate = {ticket: "10", attempt: 1, mode: "local"}'
+  local out=
+  out=$(status_view)
+  assert_contains "$out" "| in the merge gate |"
+  assert_contains "$out" "| waiting for the merge gate behind #10 |"
+  assert_contains "$out" "| #11 | waiting for the gate | 31 | behind #10 |"
+}
+
+test_every_in_flight_or_returned_ticket_has_a_row_in_the_stage_table() {
+  init_run
+  returned_tickets
+  # 12's verifier gave no verdict, so it is verified again; 11 is running.
+  set_state '.events += [{seq: 7, at: 2200, event: "verified", ticket: "12", attempt: 1, verdict: "error"}]
+    | .tickets["11"] += {status: "in_flight"}'
+  local out=
+  out=$(stages status)
+  assert_contains "$out" "| #10 | waiting for the gate | 31 | the merge queue |"
+  assert_contains "$out" "| #11 |"
+  assert_contains "$out" "| #12 | verifying |"
+}
+
+# sweep.sh repair and a criteria change return a ticket with no event of their own.
+test_a_ticket_returned_after_a_blocking_failure_is_verifying() {
+  init_run '["10"]'
+  set_state '.events = [{seq: 1, at: 1000, event: "integration"},
+      {seq: 2, at: 1100, event: "dispatch", ticket: "10", attempt: 1, pid: 1},
+      {seq: 3, at: 1700, event: "failed", ticket: "10", attempt: 1, reason: "x", next: "blocked"}]
+    | .tickets["10"] += {status: "returned", attempts: 1}'
+  assert_contains "$(stages status)" "| #10 | verifying | 38 | the verifier |"
+}
+
+test_a_pass_from_an_earlier_attempt_does_not_put_a_returned_ticket_at_the_gate() {
+  init_run
+  returned_tickets
+  set_state '.tickets["10"].attempts = 2'
+  assert_contains "$(stages status)" "| #10 | verifying |"
+}
+
+# A red base undoes the gate: the ticket stays verified, nothing is in the gate.
+test_a_ticket_whose_gate_was_undone_waits_for_it_again() {
+  init_run
+  returned_tickets
+  set_state '.events += [{seq: 7, at: 2200, event: "merge-gate", ticket: "10", tickets: ["10"], attempt: 1}]'
+  assert_contains "$(status_view)" "| waiting for the merge gate |"
+}
+
+test_an_urgent_ticket_at_its_end_gate_waits_on_a_review() {
+  init_run
+  returned_tickets
+  set_state '.urgent_gates = {"10": {status: "open", issue: 93}}'
+  local out=
+  out=$(status_view)
+  assert_contains "$out" "| waiting on a review |"
+  assert_contains "$out" "| #10 | waiting on a review | 31 | gate issue #93 |"
+}
+
+# The "Slow" section (#907): why the run is slow, without being asked.
+slow() { stages status | sed -n '/^Slow:/,$p'; }
+
+test_two_failed_attempts_that_share_a_reason_are_printed_once_naming_both() {
+  init_run
+  set_state '.tickets["10"].failures = [{attempt: 1, reason: "past deadline; stopped"}]
+    | .tickets["11"].failures = [{attempt: 1, reason: "past deadline; stopped"}]
+    | .tickets["12"].failures = [{attempt: 1, reason: "exited without a result"},
+        {attempt: 2, reason: "worker gone without a result or exit record"}]'
+  assert_eq "Slow:
+- failed, deadline: #10 (attempt 1), #11 (attempt 1)
+- failed, no result: #12 (attempt 1), #12 (attempt 2)" "$(slow)"
+}
+
+test_a_red_suite_is_named_by_its_failing_tests_or_that_it_named_none() {
+  init_run
+  set_state '.tickets["10"].failures = [{attempt: 1, reason: "CI run 1", kind: "ci", ci: {failing_tests: {tests: []}}}]
+    | .tickets["11"].failures = [{attempt: 1, reason: "CI run 2", kind: "ci",
+        ci: {failing_tests: {tests: [{where: "a.test.sh", name: "test_x"}]}}}]'
+  assert_eq "Slow:
+- failed, red suite with 0 failed tests named: #10 (attempt 1)
+- failed, red suite (a.test.sh test_x): #11 (attempt 1)" "$(slow)"
+}
+
+test_verifiers_stopped_at_their_deadline_are_listed() {
+  init_run
+  set_state '.tickets["11"].verifications = [{attempt: 1, verdict: "error", reason: "the verifier ended failed deadline"}]
+    | .tickets["12"].verifications = [{attempt: 1, verdict: "fail", stopped_at_deadline: true}]'
+  assert_eq "Slow:
+- verifier stopped at its deadline: #11, #12" "$(slow)"
+}
+
+suite_mark() { # ticket.attempt started pid
+  mkdir -p "$RUN_DIR/suite-running"
+  echo "$2 $3" >"$RUN_DIR/suite-running/$1"
+}
+
+test_a_worker_in_a_full_suite_run_over_ten_minutes_is_listed_with_its_minutes() {
+  init_run
+  set_state '.tickets["10"] += {status: "in_flight", attempts: 1}
+    | .tickets["11"] += {status: "in_flight", attempts: 1}
+    | .tickets["12"] += {status: "in_flight", attempts: 2}'
+  suite_mark 10.1 3160 $$   # 14 minutes
+  suite_mark 11.1 3400 $$   # 10 minutes: not over
+  suite_mark 12.1 1000 $$   # an earlier attempt's
+  assert_eq "Slow:
+- full suite running: #10 for 14m" "$(slow)"
+  suite_mark 10.1 3160 999999999   # its run is gone
+  assert_eq "" "$(slow)"
+}
+
+test_an_urgent_ticket_pending_past_one_sweep_is_listed() {
+  init_run '["10"]'
+  set_state '.events = [{seq: 1, at: 1000, event: "integration"}, {seq: 2, at: 3280, event: "urgent-added", ticket: "10"}]
+    | .tickets["10"].urgent = true'
+  assert_eq "Slow:
+- urgent, not dispatched: #10 for 12m" "$(slow)"
+  set_state '.events[1].at = 3700'
+  assert_eq "" "$(slow)"
+}
+
+test_an_urgent_request_no_sweep_has_taken_in_is_listed() {
+  init_run '["10"]'
+  mkdir -p "$RUN_DIR/levers"
+  echo '{"ticket": "20", "urgent": true, "at": 3280}' >"$RUN_DIR/levers/urgent-20.json"
+  assert_eq "Slow:
+- urgent, not dispatched: #20 for 12m" "$(slow)"
+}
+
+test_with_nothing_slow_there_is_no_section() {
+  init_run
+  assert_eq "" "$(slow)"
 }

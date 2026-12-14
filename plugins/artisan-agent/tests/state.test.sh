@@ -173,9 +173,21 @@ test_init_writes_the_run_status_file_with_the_chats_session() {
   assert_eq sess-1 "$(state_get .chat_session)"
 }
 
+# #872: WSL2's wall clock steps back 2 s now and then; a reader of status.json
+# never sees its time go back.
+test_the_run_status_files_last_event_at_never_goes_back() {
+  trap kill_workers EXIT
+  ARTISAN_NOW=1000 init_run
+  ARTISAN_NOW=2000 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 4242 9999
+  ARTISAN_NOW=1998 "$SCRIPTS/state.sh" event "$RUN_DIR" '{"event": "decision"}'
+  assert_eq "decision 2000" "$(status_get '"\(.last_event) \(.last_event_at)"')"
+  ARTISAN_NOW=2001 "$SCRIPTS/state.sh" event "$RUN_DIR" '{"event": "decision"}'
+  assert_eq 2001 "$(status_get .last_event_at)"
+}
+
 test_the_run_status_file_follows_each_write_and_the_lock_holder() {
   trap kill_workers EXIT
-  init_run
+  ARTISAN_NOW=1000 init_run
   local chat=
   assert_eq null "$(state_get .chat_session)" "no session in the environment"
   ARTISAN_NOW=2000 "$SCRIPTS/state.sh" dispatch "$RUN_DIR" 10 4242 9999

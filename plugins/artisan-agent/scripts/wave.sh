@@ -92,12 +92,18 @@
 #       ("next: wait (no waiter running: start wave.sh wait <run-dir> in the
 #       background)" while the orchestrator runs and no live wave.sh wait in
 #       waiter.pid waits on it, #237), then a
-#       ticket table, after a "Human checks: N open (next slice gate, end
+#       ticket table (a returned ticket's status is its stage: verifying,
+#       waiting for the merge gate, behind the tickets in it, or in the merge
+#       gate, #978), after a "Human checks: N open (next slice gate, end
 #       gate, or how many at each)" line when any is open (references/human-checks.md: a Human
 #       check is never waited on, so the run can be done with it open).
 #       Last comes the status view (stages.sh status, #710): a "Time by
 #       stage:" line, then each open ticket's stage, the minutes in it, what
-#       it waits on and the tool failures its workers worked around.
+#       it waits on and the tool failures its workers worked around, then,
+#       when anything is slow, a "Slow:" section saying why (#907): failed
+#       attempts, one line per cause naming its tickets; verifiers stopped at
+#       their deadline; workers' suite runs over 10 minutes; urgent tickets
+#       waiting past one sweep. Nothing slow, no section.
 #       "parked" (with a line naming it) means the merge gate
 #       on CI got no verdict ("parked ci: ...", cleared with unpark-ci), or
 #       merging is parked on a red base and nothing else can run ("parked
@@ -261,6 +267,8 @@
 #       the returned tickets still to verify. It then verifies them and exits;
 #       the exit is clean (exit.parked "ci"), counts no restart and frees the
 #       lock for unpark-ci. 1: not idle.
+#       Also 0, "idle: paused", when the run is paused (lever.sh pause) with
+#       nothing in flight, left to verify or merge, or urgent to dispatch.
 #   wave.sh block <run-dir> <ticket> <reason>
 #       block a returned ticket the orchestrator won't merge (its diff misses
 #       the expected output): queues an exception decision, logs the event.
@@ -303,7 +311,8 @@
 # 17 the overrun gate holds dispatch, 18 parked on plan usage, 19 parked on
 # CI, 20 the merge gate is still running, 21 launch: main changed a product
 # guardrail but the run's base is not in it, a decision is waiting, 23 launch:
-# an orchestrator-exit decision is waiting, 24 launch: the suite host failed
+# an orchestrator-exit decision is waiting, 25 dispatch: the run is paused,
+# 24 launch: the suite host failed
 # its preflight. One table of every code, with
 # verify.sh's: scripts/README.md, "Exit status".
 #
@@ -1065,15 +1074,24 @@ EOF
 
 # ------------------------------------------------------------------ status
 
+# A returned ticket's status is its stage (#978, stages.sh), with the ticket
+# ahead of it at the merge gate; "returned" only when the stages cannot be read.
 ticket_table() {
-  jq -r '
+  local view=
+  view=$("$SCRIPT_DIR/stages.sh" json "$RUN_DIR" 2>/dev/null) || view=null
+  jq -r --slurpfile view <(printf '%s' "$view") '
+    def returned_status:
+      {verifying: "verifying", in_gate: "in the merge gate", waiting_on_review: "waiting on a review",
+       waiting_for_gate: ("waiting for the merge gate"
+         + (if .behind then " behind \(.behind)" else "" end))}[.stage // ""] // "returned";
     . as $s
     | ($s.plan.waves // []) as $w
     | "| Ticket | Wave | Model | Status |",
       "|---|---|---|---|",
       ( $s.plan.scope[] as $t | $s.tickets[$t] as $k | $s.plan.tickets[$t] as $p
         | ([$w | to_entries[] | select(.value | index($t)) | .key + 1] | first // "-") as $wave
-        | "| #\($t) (\($p.title // "untitled")) | \($wave) | \($p.model // "-") | \($k.status)"
+        | "| #\($t) (\($p.title // "untitled")) | \($wave) | \($p.model // "-") | "
+          + (if $k.status == "returned" then $view[0].tickets[$t] // {} | returned_status else $k.status end)
           + (if $k.status == "merged" then " as \($k.merge_commit[0:7])"
                 + (if $k.tracker_closed then ", closed" else ", not closed yet" end)
              elif $k.status == "blocked" then ": \($k.blocked_reason // ($k.failures | last | .reason) // "see decisions")"
@@ -1233,11 +1251,15 @@ cmd_status() {
             parked="$parked
 $reviews"
           fi ;;
+        paused) parked="the run waits on the Artisan: it is paused and nothing is in flight; lift it with lever.sh resume $RUN_DIR" ;;
         base) parked="parked base: $(base_red_line); clear it with wave.sh unpark-base once the base is fixed" ;;
       esac
       ;;
   esac
   echo "next: $next"
+  get -r --argjson requests "$(state_lever_requests "$RUN_DIR")" \
+    "$STATE_JQ_DEFS"'(pause_now($requests) | select(. != null) | pause_line(.)),
+      (fast_track_now($requests) as $f | select($f != null) | fast_track_line($f))'
   [ "$next" != launch ] || restart_line
   [ "$next" != decide ] || { exit_decision_lines; end_gate_setup_lines; }
   [ "$next" != parked ] || echo "$parked"
@@ -1321,6 +1343,18 @@ check_blockers() { # ticket
       state_die 5 "wave.sh: refusing #$t: its blocker #$b$from, outside this run, is still open"
     fi
   done
+}
+
+# move_branch_aside ticket branch: renames a branch an earlier run left to
+# stale/agent-<ticket>-<run id>, keeping its commits, so the dispatch makes the
+# branch afresh (#977). Nothing to do when there is none.
+move_branch_aside() {
+  local t="$1" branch="$2" tip="" to="stale/agent-$1-$RUN_ID"
+  tip=$(git -C "$MAIN" rev-parse -q --verify "refs/heads/$branch") || return 0
+  git -C "$MAIN" branch -m "$branch" "$to" >&2 || die "could not move the earlier run's $branch to $to"
+  apply 'event({event: "branch-moved", ticket: $t, from: $f, to: $to, commit: $c}; $now)' \
+    --arg t "$t" --arg f "$branch" --arg to "$to" --arg c "$tip"
+  echo "wave.sh: #$t: moved $branch to $to: no attempt of this run made it" >&2
 }
 
 # is_attempt_worktree path branch: 0 when path is the root of a worktree of
@@ -1408,8 +1442,9 @@ cmd_dispatch() {
   # once, whatever blocks it or runs beside it.
   if [ "$urgent" != true ]; then
     check_blockers "$t"
-    "$SCRIPT_DIR/wave-width.sh" check "$RUN_DIR" "$t" || exit $?
   fi
+  # The Artisan's hold, and for a ticket that is not urgent the overlap.
+  "$SCRIPT_DIR/wave-width.sh" check "$RUN_DIR" "$t" || exit $?
   # From here the ticket is dispatchable: a refusal is recorded, so the
   # orchestrator's exit can't pass as completed with it still queued (#824).
   REFUSED_TICKET=$t
@@ -1442,7 +1477,7 @@ cmd_dispatch() {
   # uncommitted work is committed as WIP so a fresh worker can take the branch,
   # whoever asked for the retry. It is the ticket's one automatic retry when
   # none ran yet (recorded below, once the worktree is made).
-  local not_completed=false auto_retry=false lost=false blocked=false
+  local not_completed=false auto_retry=false lost=false steered=false blocked=false
   if [ "$n" -gt 1 ]; then
     not_completed=$(get --arg t "$t" --argjson p "$((n - 1))" '[.tickets[$t].failures[] | select(.attempt == $p and .kind == "not-completed")] | length > 0')
     [ "$not_completed" = false ] || auto_retry=$(get --arg t "$t" '(.tickets[$t].auto_retry // null) == null')
@@ -1450,6 +1485,9 @@ cmd_dispatch() {
   # A requeued attempt's session was lost (#824): its uncommitted work is
   # committed as WIP too.
   [ "$n" -le 1 ] || lost=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.tickets[$t].requeues // [] | .[]; .attempt == $p)')
+  # So is what a steered attempt left: a ruled design question (#976) has no
+  # lever.sh steer to commit it.
+  [ "$n" -le 1 ] || steered=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.tickets[$t].steering // [] | .[]; .attempt == $p)')
   if [ -n "$prev" ] && [ -d "$prev" ]; then
     # A blocked worker may leave edits for an explicitly queued retry (#982).
     # The result event still identifies that attempt after the ticket is queued.
@@ -1457,12 +1495,13 @@ cmd_dispatch() {
       blocked=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.events[]; .event == "result" and .ticket == $t and .attempt == $p and .status == "blocked")')
     fi
     # A retry continues the same branch in a fresh worktree; the old one must be clean.
-    if { [ "$not_completed" = true ] || [ "$lost" = true ] || [ "$blocked" = true ]; } && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
+    if { [ "$not_completed" = true ] || [ "$lost" = true ] || [ "$blocked" = true ] || [ "$steered" = true ]; } && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
       is_attempt_worktree "$prev" "$branch" \
         || die "$prev is not the previous worktree for #$t on $branch; not touching it"
       local wip_why="ended without a completion line"
       [ "$lost" = false ] || wip_why="was lost and requeued"
       [ "$blocked" = false ] || wip_why="reported blocked"
+      [ "$steered" = false ] || wip_why="was stopped and steered"
       if git -C "$prev" add -A >/dev/null 2>&1 \
         && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t $wip_why (automatic)" >/dev/null 2>&1; then
         apply 'event({event: "wip-commit", ticket: $t, attempt: ($n - 1), automatic: true,
@@ -1480,6 +1519,9 @@ cmd_dispatch() {
   # a dispatch stopped before recording it. Its branch is reused below.
   if [ -e "$wt" ]; then
     clear_leftover_worktree "$t" "$n" "$wt" "$branch"
+  elif [ "$n" -eq 1 ] && [ -z "$prev" ]; then
+    # No attempt of this run recorded the branch: an earlier run left it (#977).
+    move_branch_aside "$t" "$branch"
   fi
   mkdir -p "$WT_ROOT"
   if git -C "$MAIN" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
@@ -1517,7 +1559,7 @@ cmd_dispatch() {
        ($p.expected.minutes // 30), ($p.model // ""), ($p.caps.max_turns // ""), ($p.caps.deadline_seconds // ""),
        (.waves | last | .plugin_version // "unknown"),
        (($k.answers // []) | length), lines($k.answers[]? | "  - #\(.question): \(.answer)"),
-       (($k.notes // []) | length), lines($k.notes[]? | "  - \(.note) (exception gate #\(.issue))"),
+       (($k.notes // []) | length), lines($k.notes[]? | "  - \(.note)\(if .issue then " (exception gate #\(.issue))" else "" end)"),
        (($k.criteria_changes // []) | length),
        lines($k.criteria_changes[]?
          | "  - \(.criterion): " + (if .action == "rewrite" then "now reads: \(.as)"
@@ -1612,9 +1654,10 @@ EOF
     printf -- '- The Artisan has answered what blocked an earlier attempt; treat each answer as decided, and continue from the branch:\n' >>"$prompt"
     printf '%s' "${answers%x}" >>"$prompt"
   fi
-  # Notes the Artisan gave at an exception gate ("retry with notes", gate-action.sh).
+  # Notes the Artisan gave on a retry: at an exception gate (gate-action.sh retry)
+  # or on its decision (lever.sh decide, #920).
   if [ "$n_notes" -gt 0 ]; then
-    printf -- '- The Artisan sent this ticket back with notes at its exception gate; follow them:\n' >>"$prompt"
+    printf -- '- The Artisan sent this ticket back with notes on a retry; follow them:\n' >>"$prompt"
     printf '%s' "${notes%x}" >>"$prompt"
   fi
   # Criteria the Artisan changed at an exception gate
@@ -1625,7 +1668,7 @@ EOF
   fi
   # Steering (lever.sh steer): the Artisan stopped the last attempt and gave notes.
   if [ "$n_steering" -gt 0 ]; then
-    printf -- '- The Artisan stopped an earlier attempt to steer you. This is not a failed attempt: continue from the branch, and follow their notes:\n' >>"$prompt"
+    printf -- '- The Artisan stopped an earlier attempt to steer you, or answered its design question. This is not a failed attempt: continue from the branch, and follow their notes:\n' >>"$prompt"
     printf '%s' "${steering%x}" >>"$prompt"
   fi
   if [ "$auto_retry" = true ]; then
@@ -3289,6 +3332,12 @@ cmd_park_idle() {
   local idle="" toverify=""
   idle=$(get '.ci_park != null and .merge_gate == null
     and ([.tickets[] | select(.status == "in_flight")] | length) == 0')
+  if [ "$idle" != true ] \
+     && [ "$(get --argjson requests "$(state_lever_requests "$RUN_DIR")" \
+          "$STATE_JQ_DEFS"'.ci_park == null and pause_now($requests) != null and pause_drained')" = true ]; then
+    echo "idle: paused; report and exit"
+    return 0
+  fi
   [ "$idle" = true ] || { echo "not idle"; return 1; }
   toverify=$(get -r "$STATE_JQ_DEFS"'[.tickets | to_entries[] | select(.value.status == "returned" and (.value | verified_pass | not)) | "#" + .key] | join(", ")')
   echo "idle: parked on CI ($(get -r '.ci_park.why')); verify ${toverify:-nothing}, then report and exit"

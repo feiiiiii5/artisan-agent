@@ -511,6 +511,30 @@ test_ws_a_red_ledgered_check_runs_again_and_a_green_one_does_not() {
   [ ! -e "$TEST_TMPDIR/ran" ] || fail "the green ledgered check ran a second time"
 }
 
+test_ws_a_failed_ledger_lookup_says_so_and_runs_the_check() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  mkdir -p "$ARTISAN_RUN_DIR/ledger"
+  # an entry that is no JSON makes checks.sh ledger fail
+  echo 'not json' >"$ARTISAN_RUN_DIR/ledger/zzz.json"
+  ws_run
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "worker-suite.sh: ledger lookup failed for ./suite.sh"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the check did not run: $OUT $(cat "$TEST_TMPDIR/ws.err")"
+}
+
+test_ws_each_failed_lookup_of_several_checks_is_said_a_ci_only_one_included() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n- `./suite.sh`: proven to fail on 2026-11-22, breaking: x\n- `echo e2e ok`: proven to fail on 2026-11-22, breaking: y (needs: ci)\n' >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q -am "two checks, one for CI"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  mkdir -p "$ARTISAN_RUN_DIR/ledger"
+  echo 'not json' >"$ARTISAN_RUN_DIR/ledger/zzz.json"
+  ws_run
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "ledger lookup failed for ./suite.sh"
+  assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "ledger lookup failed for echo e2e ok"
+  [ -e "$TEST_TMPDIR/ran" ] || fail "the suite did not run: $OUT $(cat "$TEST_TMPDIR/ws.err")"
+}
+
 test_ws_a_flaky_red_suite_runs_again_on_the_same_tree() {
   setup_project; fake_ssh; export FAKE_SSH_UP=1
   printf '# Standards\n\n## Checks\n\n- `test ! -e %s/flaky && ./suite.sh`: proven to fail on 2026-11-22, breaking: x\n' "$TEST_TMPDIR" >"$W/CODING_STANDARDS.md"
@@ -524,9 +548,64 @@ test_ws_a_flaky_red_suite_runs_again_on_the_same_tree() {
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_eq "suite-box true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")"
   [ -e "$TEST_TMPDIR/ran" ] || fail "the suite did not run again after a red entry"
+  [ -f "$(jq -r .ledger <<<"$OUT")" ] || fail "the green rerun was not ledgered: $OUT"
   : >"$FAKE_SSH_LOG"; ws_run
-  assert_eq "ledger true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" "the green entry is reused"
+  assert_eq "ledger true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" \
+    "the green entry is reused: $OUT $(cat "$TEST_TMPDIR/ws.err") ledger: $(cat "$ARTISAN_RUN_DIR"/ledger/*.json)"
   assert_eq "" "$(cat "$FAKE_SSH_LOG")" "nothing sent to the host"
+}
+
+# The wall clock steps back (WSL2, about 2s): a run timed across the step
+# would count negative seconds, which checks.sh record refuses, and the green
+# entry would be lost (#879). From here every `date +%s` reads 2s earlier than
+# the one before.
+clock_steps_back() {
+  cat >"$TEST_TMPDIR/bin/date" <<SH
+#!/bin/sh
+[ "\$*" = +%s ] || exec $(command -v date) "\$@"
+n=\$(cat '$TEST_TMPDIR/clock' 2>/dev/null || echo 2000000000)
+echo \$((n - 2)) >'$TEST_TMPDIR/clock'
+echo \$n
+SH
+  chmod +x "$TEST_TMPDIR/bin/date"
+}
+
+# stepped_run checks-markdown: a worker's run of those checks while the clock
+# steps back.
+stepped_run() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  printf '# Standards\n\n## Checks\n\n%b' "$1" >"$W/CODING_STANDARDS.md"
+  git -C "$W" commit -q --allow-empty -am "the checks"
+  export ARTISAN_RUN_DIR="$TEST_TMPDIR/run"
+  # seconds come from the monotonic clock (#872): a fixed one times the run at 0
+  echo "100.00 0.00" >"$TEST_TMPDIR/uptime"
+  export ARTISAN_UPTIME_FILE="$TEST_TMPDIR/uptime"
+  clock_steps_back
+  ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq 0 "$(jq -r .seconds <<<"$OUT")" "a run is never timed below zero"
+  [ -f "$(jq -r .ledger <<<"$OUT")" ] || fail "the green run was not ledgered: $OUT"
+}
+
+# ledgered command: how many green entries the run's tree has for command.
+ledgered() {
+  (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" ledger --tree "$(git rev-parse 'HEAD^{tree}')" --command "$1") | jq length
+}
+
+test_ws_a_green_run_is_ledgered_when_the_clock_steps_back_during_it() {
+  stepped_run '- `./suite.sh`\n'
+  assert_eq 1 "$(ledgered ./suite.sh)"
+}
+
+test_ws_a_joined_run_is_ledgered_per_check_when_the_clock_steps_back() {
+  stepped_run '- `./suite.sh`\n- `echo lint`\n'
+  assert_eq "1 1" "$(ledgered ./suite.sh) $(ledgered 'echo lint')"
+}
+
+test_ws_a_run_leaving_out_a_ci_check_is_ledgered_when_the_clock_steps_back() {
+  stepped_run '- `./suite.sh`\n- `true` (needs: ci)\n'
+  assert_eq 1 "$(jq '.left_out | length' <<<"$OUT")"
+  assert_eq 1 "$(ledgered ./suite.sh)"
 }
 
 # A green joined rerun is ledgered under each check's own command too (#740),
@@ -539,6 +618,9 @@ test_ws_a_green_joined_rerun_is_ledgered_under_each_checks_own_command() {
   touch "$TEST_TMPDIR/flaky"
   (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --leave-ci >/dev/null) || true
   rm "$TEST_TMPDIR/flaky"
+  # The likely cause of the failure under load (#915): the wall clock stepped
+  # back during this run and a green entry was lost (#879).
+  clock_steps_back
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_eq "suite-box true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" "the red checks ran again, joined"
@@ -1053,4 +1135,45 @@ test_ws_ci_a_ci_only_check_gets_the_full_suite_not_the_floor() {
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_eq "none true null" "$(dispatched_tests) $(jq -r '"\(.ci_run.full) \(.ci_run.selection)"' <<<"$OUT")"
   assert_contains "$(cat "$TEST_TMPDIR/ws.err")" "CI-only"
+}
+
+# #872: the run's seconds are read from the monotonic clock, so a wall clock
+# stepping back while the suite runs changes nothing.
+test_ws_the_suites_seconds_survive_the_clock_stepping_back() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1
+  echo "100.00 0.00" >"$TEST_TMPDIR/uptime"
+  fake_clock
+  printf '#!/bin/sh\necho "107.00 0.00" >"%s/uptime"\n"$FAKE_CLOCK_STEP_BACK"\necho "10 passed, 0 failed"\n' \
+    "$TEST_TMPDIR" >"$W/suite.sh"
+  git -C "$W" commit -q -am "a suite that moves the clocks"
+  ARTISAN_UPTIME_FILE="$TEST_TMPDIR/uptime" ws_run
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq 7 "$(jq -r .seconds <<<"$OUT")" "$OUT"
+}
+
+# While a worker's suite runs, the run folder says so (#907): wave.sh status
+# lists a run that has gone on too long.
+as_worker() {
+  export ARTISAN_ROLE=worker ARTISAN_RUN_DIR="$TEST_TMPDIR/run" ARTISAN_RESULT_FILE="$TEST_TMPDIR/run/results/10.2.result.json"
+  mkdir -p "$ARTISAN_RUN_DIR"
+}
+marks() { ls "$TEST_TMPDIR/run/suite-running" 2>/dev/null; }
+
+test_ws_a_workers_suite_run_is_marked_in_the_run_folder_while_it_runs() {
+  setup_project; fake_ssh; export FAKE_SSH_UP=1; as_worker
+  ws_run --command "cat '$TEST_TMPDIR'/run/suite-running/10.2 >'$TEST_TMPDIR/seen'"
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  grep -Eq '^[0-9]+ [0-9]+$' "$TEST_TMPDIR/seen" || fail "no start and pid in the mark: $(cat "$TEST_TMPDIR/seen")"
+  assert_eq "" "$(marks)" "the mark goes with the run"
+}
+
+test_ws_a_workers_suite_run_on_ci_is_marked_while_it_runs() {
+  setup_project; gate_workflow; as_worker
+  git -C "$TEST_TMPDIR/origin.git" branch -q -D agent/1   # so the push runs the hook
+  printf '#!/bin/sh\nls %s/run/suite-running >%s/seen\n' "$TEST_TMPDIR" "$TEST_TMPDIR" >"$TEST_TMPDIR/origin.git/hooks/pre-receive"
+  chmod +x "$TEST_TMPDIR/origin.git/hooks/pre-receive"
+  ws_default --repo local/sample
+  assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
+  assert_eq 10.2 "$(cat "$TEST_TMPDIR/seen")"
+  assert_eq "" "$(marks)" "the mark goes with the run"
 }

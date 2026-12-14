@@ -13,17 +13,23 @@
 #       (lever.sh urgent) comes first while the one extra slot above Max
 #       Agents is free: it is never on the frontier and takes no Max Agents
 #       slot (references/run-levers.md, #205). Another waiting for that slot
-#       is held: "held #<t>: the urgent slot is taken by #<u>".
+#       is held: "held #<t>: the urgent slot is taken by #<u>". A ticket the
+#       Artisan holds (lever.sh hold, applied or still in levers/) is never
+#       picked: "held #<t>: held by the Artisan: <why>".
 #   wave-width.sh check <run-dir> <ticket>
 #       0 when the ticket may be dispatched now; 10, with the reason on
 #       stderr, when its expected files overlap a ticket being worked: in
 #       flight, or returned and not yet merged. A ticket that merged, is
 #       blocked or waits at a gate, or failed and waits to retry, holds
-#       nothing (#708). wave.sh dispatch calls it.
+#       nothing (#708). Also 10 for a ticket the Artisan holds; an urgent
+#       ticket is refused for that only. wave.sh dispatch calls it. 25: the run
+#       is paused (lever.sh pause); an urgent ticket is not held by it, and
+#       pick holds every other one.
 #
 # A ticket's expected file set is plan.tickets.<t>.expected_files: paths from
 # the repo root, a path ending in "/" meaning everything under it. Two sets
 # overlap when a path in one equals, or lies under a directory in, the other.
+# The one_entry_per_line_files of the config don't count.
 # A ticket with no expected_files is assumed to overlap everything, so it
 # runs alone in its wave rather than risk merge rework.
 #
@@ -59,13 +65,23 @@ WIDTH_JQ="$STATE_JQ_DEFS$PATHS_JQ"'
        | .key];
   # Urgent tickets (lever.sh urgent) still to dispatch, and the one holding
   # the extra slot above Max Agents (null while it is free).
+  # The Artisan'"'"'s hold on a ticket, or null: a request in levers/ the
+  # sweep has not applied yet ($requests) is newer than the state.
+  def hold($t):
+    . as $s
+    | ([$requests[] | select((.kind == "hold" or .kind == "release") and .ticket == $t)
+        | select(.id as $id | any($s.events[]; .request == $id) | not)] | last) as $req
+    | if $req == null then $s.tickets[$t].held
+      elif $req.kind == "hold" then $req else null end;
+  def hold_line($h):
+    "held by the Artisan" + (if ($h.why // "") == "" then "" else ": \($h.why)" end);
   def urgent_pending: [.tickets | to_entries[]
     | select(.value.urgent == true and .value.status == "queued") | .key];
   def urgent_holder: first(.tickets | to_entries[]
     | select(.value.urgent == true and .value.status == "in_flight") | .key) // null;
   def in_the_way($t; $others):
     . as $s
-    | first($others[] as $o | paths_overlap($s | files($t); $s | files($o)) as $hit
+    | first($others[] as $o | dispatch_overlap($s | files($t); $s | files($o); [$s] | one_entry_files) as $hit
             | select($hit != null)
             | {ticket: $o,
                why: (if $hit == "unknown"
@@ -75,19 +91,28 @@ WIDTH_JQ="$STATE_JQ_DEFS$PATHS_JQ"'
 
 cmd_check() {
   local file="$1" t="$2" hit=
-  hit=$(jq -r --arg t "$t" "$WIDTH_JQ"'
-    in_the_way($t; peers($t)) | if . == null then "" else "overlaps #\(.ticket): \(.why)" end' "$file")
-  [ -z "$hit" ] || state_die 10 "wave-width.sh: #$t can't be dispatched now: it $hit"
+  hit=$(jq -r --arg t "$t" --argjson requests "$REQUESTS" "$WIDTH_JQ"'
+    hold($t) as $h
+    | pause_now($requests) as $p
+    | if $h != null then "10 is \(hold_line($h))"
+      elif .tickets[$t].urgent == true then ""
+      elif $p != null then "25 waits: the run is \(pause_line($p))"
+      else in_the_way($t; peers($t)) | if . == null then "" else "10 overlaps #\(.ticket): \(.why)" end
+      end' "$file")
+  [ -z "$hit" ] || state_die "${hit%% *}" "wave-width.sh: #$t can't be dispatched now: it ${hit#* }"
 }
 
 cmd_pick() {
   local file="$1"
-  jq -r "$WIDTH_JQ"'
+  jq -r --argjson requests "$REQUESTS" "$WIDTH_JQ"'
     . as $s
     | ($s.plan.max_agents // 5) as $max
+    | pause_now($requests) as $paused
     | ([$s.tickets[] | select(.status == "in_flight" and ((.urgent // false) | not))] | length) as $busy
     | reduce ($s.frontier // [])[] as $t ({picked: [], held: []};
         if ($s.tickets[$t].status // "") != "queued" then .
+        elif ($s | hold($t)) != null then .held += ["held #\($t): \(hold_line($s | hold($t)))"]
+        elif $paused != null then .held += ["held #\($t): the run is \(pause_line($paused))"]
         elif ((.picked | length) + $busy) >= $max then
           .held += ["held #\($t): no free slot (Max Agents \($max), \($busy) in flight)"]
         else .picked as $p | ($s | in_the_way($t; peers($t) + $p)) as $hit
@@ -95,10 +120,13 @@ cmd_pick() {
             else .held += ["held #\($t): overlaps #\($hit.ticket): \($hit.why)"] end
         end)
     | ($s | urgent_holder) as $holder
-    | ($s | urgent_pending) as $urgent
+    | [$s | urgent_pending[] | select(. as $u | $s | hold($u) == null)] as $urgent
+    # A held urgent ticket is not on the frontier: it gets its line here.
+    | [$s | urgent_pending[] | . as $u | ($s | hold($u)) as $h | select($h != null)
+       | "held #\($u): \(hold_line($h))"] as $urgent_held
     | (if $holder == null then $urgent[0:1] else [] end) as $go
     | ($urgent[($go | length):] | map("held #\(.): the urgent slot is taken by #\($holder // $go[0])")) as $wait
-    | (($go + .picked)[] | "pick " + .), (($wait + .held)[] | "held " + .)' "$file" \
+    | (($go + .picked)[] | "pick " + .), (($urgent_held + $wait + .held)[] | "held " + .)' "$file" \
   | while IFS= read -r line; do
       case "$line" in
         "pick "*) printf '%s\n' "${line#pick }" ;;
@@ -111,6 +139,7 @@ cmd_pick() {
 cmd=$1
 state_require_run_dir "$2"
 FILE=$(state_file "$2")
+REQUESTS=$(state_lever_requests "$2")
 state_valid_file "$FILE" || state_die 1 "wave-width.sh: $(state_version_message "$FILE")"
 case "$cmd" in
   pick) [ $# -eq 2 ] || usage; cmd_pick "$FILE" ;;

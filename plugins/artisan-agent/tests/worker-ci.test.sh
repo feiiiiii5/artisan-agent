@@ -195,3 +195,20 @@ test_wci_check_reads_a_green_run_when_the_runs_attempt_cannot_be_read() {
   PATH="$TEST_TMPDIR/no-api:$PATH" "$WCI" check --repo local/sample --run-id "$(jq -r .run_id <<<"$OUT")" \
     --sha "$(git -C "$P" rev-parse HEAD)" >/dev/null || fail "a green run did not pass"
 }
+
+# The mark stages.sh reads (#907) keeps the run's first start while the run
+# goes on: a wait that gave up and is taken up again counts from the dispatch.
+test_wci_a_run_still_going_keeps_its_start_across_waits() {
+  setup_worker
+  export ARTISAN_ROLE=worker ARTISAN_RUN_DIR="$TEST_TMPDIR/run" ARTISAN_RESULT_FILE="$TEST_TMPDIR/run/results/7.1.result.json"
+  mkdir -p "$ARTISAN_RUN_DIR"
+  echo never >"$FAKE_GH_DIR/ci-outcome"
+  ARTISAN_NOW=1000 worker_run --timeout-minutes 0
+  assert_eq 19 "$RC"
+  ARTISAN_NOW=2000 worker_run --wait-run 9001 --timeout-minutes 0
+  assert_eq 1000 "$(cut -d' ' -f1 "$ARTISAN_RUN_DIR/suite-running/7.1")"
+  jq '.status = "completed" | .conclusion = "success"' "$FAKE_GH_DIR/run-9001.json" >"$TEST_TMPDIR/r" && mv "$TEST_TMPDIR/r" "$FAKE_GH_DIR/run-9001.json"
+  worker_run --wait-run 9001 --timeout-minutes 0
+  assert_eq 0 "$RC"
+  [ ! -e "$ARTISAN_RUN_DIR/suite-running/7.1" ] || fail "the mark outlived the run"
+}

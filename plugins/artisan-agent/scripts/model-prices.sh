@@ -75,7 +75,7 @@ cmd_fetch() {
 
 Recorded file: $FILE
 Write your answer to: $work/published.json"
-  headless_args "$(prices_tools "$work/published.json")"
+  headless_trimmed_args "$(prices_tools "$work/published.json")"
   ( cd "$work" && ARTISAN_ROLE=prices-check "$CLAUDE" -p "$prompt" "${HEADLESS_ARGS[@]}" \
       --model "${ARTISAN_PRICES_MODEL:-claude-sonnet-5-5}" --max-budget-usd "${ARTISAN_PRICES_BUDGET:-0.50}" \
       --output-format json >"$work/prices-session.json" 2>"$work/prices-session.err" ) \

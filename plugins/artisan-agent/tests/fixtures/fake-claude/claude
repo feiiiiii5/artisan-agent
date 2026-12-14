@@ -48,6 +48,12 @@
 #               denial into a "needs input" prompt no -p session can answer:
 #               it waits until its runner stops it. With neither, plain -p
 #               denies it as dontAsk does.
+#   stop-hook   tries to stop with no result file: runs the Stop hook of its
+#               --settings as claude would, again each time the hook blocks,
+#               adding each hook output to FAKE_CLAUDE_STOP_LOG. With
+#               FAKE_CLAUDE_WRITE_AFTER=N it writes its result file after N
+#               blocks. Once a stop is allowed it ends, with the completion
+#               line only if it wrote its result file.
 #   sleep       leaves a stray background `sleep` (argv names the working
 #               folder: fake-claude-stray:<folder>) in its process group, sleeps
 #               FAKE_CLAUDE_SLEEP seconds (default 30), then completes
@@ -232,6 +238,28 @@ ARTISAN-WORKER: complete"
     fi
     text="Bash was denied, so the step stopped."
     printf '{"total_cost_usd":0.01,"is_error":false,"num_turns":2,"subtype":"success","result":"%s","permission_denials":[{"tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"rm -rf build"}}],"type":"result"}\n' "$text"
+    ;;
+  stop-hook)
+    hook=
+    prev=
+    for a in "$@"; do
+      [ "$prev" != --settings ] || hook=$(printf '%s' "$a" | jq -r '.hooks.Stop[0].hooks[0].command // empty')
+      prev=$a
+    done
+    blocks=0 wrote=
+    while [ -n "$hook" ] && [ "$blocks" -lt 20 ]; do
+      [ "${FAKE_CLAUDE_WRITE_AFTER:-}" != "$blocks" ] || { write_result_file; wrote=1; }
+      out=$(echo '{"hook_event_name":"Stop","session_id":"s1"}' | sh -c "$hook")
+      printf '%s\n' "$out" >>"${FAKE_CLAUDE_STOP_LOG:-/dev/null}"
+      case "$out" in *'"block"'*) blocks=$((blocks + 1)) ;; *) break ;; esac
+    done
+    if [ -n "$wrote" ]; then
+      result success false 4 "Built the ticket.
+
+ARTISAN-WORKER: complete"
+    else
+      result success false 4 "I'll write the record when the completion notice arrives."
+    fi
     ;;
   sleep)
     # Named for the test's folder (argv "$0"), so tests/run.sh's cleanup, which
