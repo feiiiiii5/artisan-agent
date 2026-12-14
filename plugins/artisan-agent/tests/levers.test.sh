@@ -967,7 +967,8 @@ test_a_paused_run_refuses_a_queued_ticket_and_a_retry_and_still_dispatches_an_ur
 
 test_a_pause_asked_while_another_pid_holds_the_lock_counts_at_once_and_joins_at_the_sweep() {
   setup_levers
-  local holder; holder=$(start_worker)
+  local holder=
+  holder=$(start_worker)
   "$SCRIPTS/state.sh" unlock "$RUN_DIR"
   "$SCRIPTS/state.sh" lock "$RUN_DIR" "$holder"
   assert_contains "$(unset ARTISAN_WRITER_PID; "$L" pause "$RUN_DIR" --why hold-on --by Sam)" "next sweep"
@@ -984,7 +985,8 @@ test_status_and_the_digest_show_the_pause_and_an_idle_paused_orchestrator_exits(
   setup_levers
   assert_status 1 "$W" park-idle "$RUN_DIR"
   "$L" pause "$RUN_DIR" --why "release 1.2" >/dev/null
-  local out; out=$("$W" status "$RUN_DIR" 2>&1)
+  local out=
+  out=$("$W" status "$RUN_DIR" 2>&1)
   assert_contains "$out" "paused: release 1.2, since 20"
   assert_contains "$out" "next: parked"
   assert_contains "$out" "waits on the Artisan"
@@ -1001,7 +1003,8 @@ test_a_paused_run_with_a_red_base_is_idle_and_parked_and_an_unswept_resume_ends_
   "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].attempts = 1
     | .tickets["1"].evidence = {attempt: 1, verdict: "pass"}'
   assert_contains "$("$W" park-idle "$RUN_DIR")" "idle: paused"
-  local holder; holder=$(start_worker)
+  local holder=
+  holder=$(start_worker)
   "$SCRIPTS/state.sh" unlock "$RUN_DIR"
   "$SCRIPTS/state.sh" lock "$RUN_DIR" "$holder"
   ( unset ARTISAN_WRITER_PID; "$L" resume "$RUN_DIR" >/dev/null )
