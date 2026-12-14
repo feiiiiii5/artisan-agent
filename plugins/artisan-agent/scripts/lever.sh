@@ -451,7 +451,8 @@ cmd_fast_track() {
   request fast-track "$(jq -nc --arg t "$t" --arg by "$by" --argjson keep "$keep" '{ticket: $t, by: $by, keep_paused: $keep}')" "$why" >/dev/null
   if [ "$requeue" -eq 1 ]; then
     for other in $(get -r '.tickets | to_entries[] | select(.value.status == "in_flight" and .value.urgent != true) | .key'); do
-      (cmd_steer "$RUN_DIR" "$other" --note "Stopped so that #$t could be fast-tracked; carry on from the work on your branch.")
+      (cmd_steer "$RUN_DIR" "$other" --note "Stopped so that #$t could be fast-tracked; carry on from the work on your branch.") \
+        || echo "lever.sh: warning: #$other was not requeued; steer it yourself (lever.sh steer)" >&2
     done
   fi
   # While an orchestrator holds the lock, dispatching is its job.
@@ -465,7 +466,7 @@ cmd_fast_track() {
   case "$rc" in
     0) echo "paused, and #$t is dispatched on the urgent slot. Next: wave.sh launch $RUN_DIR" ;;
     9) echo "paused; #$t waits for the urgent slot." ;;
-    *) exit "$rc" ;;
+    *) echo "lever.sh: paused and #$t recorded, but not dispatched; once fixed: wave.sh dispatch $RUN_DIR $t" >&2; exit "$rc" ;;
   esac
 }
 
@@ -473,22 +474,26 @@ cmd_fast_track() {
 # relaunch. Safe to run again: each step done is skipped.
 cmd_fast_track_finish() {
   open_run "${1:-}"
-  local t="${2:-}" open= keep= paused= status= rc=0
+  local t="${2:-}" open= keep= paused= status= rc=0 err=
   [ -n "$t" ] || usage
   shift 2
   fields open keep paused status -- "$STATE_JQ_DEFS"'[(fast_track_now($requests) | .ticket // ""), (.fast_track.keep_paused // false),
     (pause_now($requests) != null), (.tickets[$t].status // "")]' --arg t "$t" \
     --argjson requests "$(state_lever_requests "$RUN_DIR")"
   [ "$open" = "$t" ] || refuse "#$t is not being fast-tracked"
+  # Before anything outward: every step after the merge writes the state file.
+  run_sweep || { rc=$?; echo "lever.sh: an orchestrator holds the run; run this again once it has exited (idle: paused)" >&2; exit "$rc"; }
+  # Also after the sync, so a release that failed is tried again.
+  "$SCRIPT_DIR/end-gate.sh" urgent-merge "$RUN_DIR" "$t" "$@" || exit "$?"
   if [ "$status" != merged ]; then
-    "$SCRIPT_DIR/end-gate.sh" urgent-merge "$RUN_DIR" "$t" "$@" || exit "$?"
     "$SCRIPT_DIR/end-gate.sh" urgent-finish "$RUN_DIR" "$t" || exit "$?"
   fi
   if [ "$keep" != true ] && [ "$paused" = true ]; then
     request resume "$(jq -nc --argjson at "$(state_now)" '{at: $at}')" "fast-track of #$t shipped" >/dev/null
   fi
-  "$SCRIPT_DIR/wave.sh" relaunch "$RUN_DIR" --why "fast-track of #$t shipped" 2>/dev/null || rc=$?
+  err=$("$SCRIPT_DIR/wave.sh" relaunch "$RUN_DIR" --why "fast-track of #$t shipped" 2>&1) || rc=$?
   # 6: none is running, so there is nothing to stop.
+  [ "$rc" -eq 6 ] || printf '%s\n' "$err"
   [ "$rc" -ne 6 ] || { rc=0; "$SCRIPT_DIR/wave.sh" launch "$RUN_DIR" || rc=$?; }
   [ "$rc" -eq 0 ] || exit "$rc"
   request fast-track-done "$(jq -nc --arg t "$t" '{ticket: $t}')" "" >/dev/null

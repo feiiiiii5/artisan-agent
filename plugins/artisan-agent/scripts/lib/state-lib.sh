@@ -975,7 +975,7 @@ STATE_JQ_DEFS="$STATE_JQ_DEFS"'
        elif $g.status == null then ["end gate", "end-gate.sh urgent-open"]
        elif $g.status == "open" then ["end gate", "approval by the Artisan (end-gate.sh urgent-approve)"]
        elif $g.pr == null then ["PR", "end-gate.sh urgent-cut"]
-       elif $g.merged_at == null then ["merge", "checks on the PR (lever.sh fast-track-finish)"]
+       elif $g.merged_at == null then ["merge", "checks, merge and release of the PR (lever.sh fast-track-finish)"]
        else ["sync", "main joining the integration branch (lever.sh fast-track-finish)"] end) as [$step, $on]
     | "fast-track: #\($t) at \($step); waits on \($on)";
   # A paused run with nothing left to finish: no worker in flight, no merge

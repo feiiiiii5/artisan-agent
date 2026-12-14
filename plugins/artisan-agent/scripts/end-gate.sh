@@ -1722,8 +1722,7 @@ cmd_urgent_merge() {
   done
   state_is_uint "$minutes" || usage
   case "$(ustatus)" in
-    ended) return 0 ;;
-    approved) ;;
+    approved | ended) ;;
     *) refuse "#$U's end gate is not approved" ;;
   esac
   url=$(ugate '.urgent_gates[$t].pr.url // empty')
@@ -1735,8 +1734,9 @@ cmd_urgent_merge() {
     err=$(gh pr merge "$url" -R "$repo" --merge ${sha:+--match-head-commit "$sha"} 2>&1 >/dev/null) || stop_merge 1 "$url" "$err"
     echo "Merged $url."
   fi
-  apply '.urgent_gates[$t].merged_at //= $now' --arg t "$U"
   [ -z "$(release_command)" ] || release_run
+  # Last, so wave.sh status stays at "merge" while the release has not run.
+  apply '.urgent_gates[$t].merged_at //= $now' --arg t "$U"
 }
 
 # Once the urgent PR is merged: main comes into the integration branch, the

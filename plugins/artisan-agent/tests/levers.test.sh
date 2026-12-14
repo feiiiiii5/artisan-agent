@@ -1092,3 +1092,33 @@ test_fast_track_finish_merges_the_approved_pr_syncs_main_relaunches_and_lifts_th
   assert_eq 0 "$(state_get '[.events[] | select(.event == "orchestrator-restart")] | length')"
   case "$("$W" status "$RUN_DIR")" in *fast-track:*) fail "a finished fast-track is still listed" ;; esac
 }
+
+test_fast_track_finish_merges_nothing_while_an_orchestrator_holds_the_lock() {
+  setup_fast_track_returned
+  "$E" urgent-open "$RUN_DIR" 3 >/dev/null
+  "$E" urgent-approve "$RUN_DIR" 3 >/dev/null
+  printf 'b\n' >"$TEST_TMPDIR/body.md"
+  "$E" urgent-cut "$RUN_DIR" 3 --body-file "$TEST_TMPDIR/body.md" >/dev/null
+  orchestrator_takes_the_lock
+  assert_status 3 "$L" fast-track-finish "$RUN_DIR" 3
+  assert_eq OPEN "$(jq -r '.state // "OPEN"' "$FAKE_GH_DIR/pr-1.json")"
+}
+
+test_a_fast_tracks_release_is_retried_recorded_on_its_gate_and_an_earlier_pause_stays() {
+  setup_fast_track_returned
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.fast_track.keep_paused = true'
+  mkdir -p "$PROJECT/.artisan-agent"
+  printf 'end_gate:\n  release_command: test -e %s\n' "$TEST_TMPDIR/releasable" >>"$PROJECT/.artisan-agent/config.yml"
+  "$E" urgent-open "$RUN_DIR" 3 >/dev/null
+  "$E" urgent-approve "$RUN_DIR" 3 >/dev/null
+  printf 'b\n' >"$TEST_TMPDIR/body.md"
+  "$E" urgent-cut "$RUN_DIR" 3 --body-file "$TEST_TMPDIR/body.md" >/dev/null
+  git_quiet -C "$PROJECT" merge --no-ff -m "Merge PR 1" agent/3
+  assert_status 1 "$L" fast-track-finish "$RUN_DIR" 3
+  assert_contains "$("$W" status "$RUN_DIR")" "fast-track: #3 at merge"
+  touch "$TEST_TMPDIR/releasable"
+  "$L" fast-track-finish "$RUN_DIR" 3 >"$TEST_TMPDIR/out" 2>"$TEST_TMPDIR/err" \
+    || fail "finish failed: $(cat "$TEST_TMPDIR/out" "$TEST_TMPDIR/err")"
+  assert_eq "true null" "$(state_get '"\(.urgent_gates["3"].released.at != null) \(.end_gate.released // null)"')"
+  assert_eq "fast-track of #3" "$(state_get '.paused.why')"
+}
