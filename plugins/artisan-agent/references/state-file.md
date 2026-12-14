@@ -212,6 +212,7 @@ One entry per line: the longer rows of the table above continue here, a clause t
 | `dispatch_refused` | `{wave, exit, at}`, when `wave.sh dispatch` failed on a dispatchable ticket and left it `queued` (#824); a later dispatch of the ticket removes it. The wave's orchestrator then exits unclean (`dispatch-refused`); the event is `dispatch-refused` |
 | `urgent` | `true` for an urgent ticket (`lever.sh urgent`): dispatched on the one extra slot above Max Agents, from `main`, never on the frontier or merged into the integration branch; it ships through its own end gate (`urgent_gates`) |
 | `shipped` | an urgent ticket once `end-gate.sh urgent-finish` has run: `{pr, main_merged_into, sync_commit, at}` |
+| `held` | written by the sweep for `lever.sh hold`: `{why, by, at}`; removed by `lever.sh release`. A held ticket is not dispatched or retried (#912) |
 | `ready_for_human` | a `queued` ticket only, never a Human check, written by the reconciler: `true` while the tracker labels it `ready-for-human`, so `drain.sh handoff`, `human.sh parked` and `status.json`, which read no tracker, count it as the Artisan's hands-on ticket before `human.sh setup` gives it a `human` record (#736, #744). Absent otherwise |
 | `gate_waits` | a `queued` ticket only, written by the reconciler: the gates not yet answered that hold it through a merged blocker, `[{id, kind, slice}]` (`gate_waits` in `lib/state-lib.sh`, #170). `wave.sh status` prints `queued: waiting on slice gate <slice>` (`risk gate #<t>` for a risk gate), and `gate-action.sh parked` counts it as held. Absent when nothing holds it |
 | `blocked_by` | optional, set with `state.sh update`: ticket numbers that block this one besides the tracker's native edges (#470). The reconciler keeps the ticket off the frontier, and `wave.sh dispatch` refuses it (exit 5), until each is merged into the integration branch (in the run) or closed (outside it). Never written by a script |
@@ -233,6 +234,8 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `relays` | `[]` |
 | `tickets.<n>.auto_retry` | absent: the ticket has had no automatic retry (#464) |
 | `tickets.<n>.requeues` | absent: no attempt of the ticket was lost with its orchestrator or to a truncated folder (#824) |
+| `tickets.<n>.held` | absent: the Artisan does not hold the ticket (`lever.sh hold`, #912) |
+| `plan.config.one_entry_per_line_files` | `["scripts/README.md", "references/state-file.md"]` (#912) |
 | `tickets.<n>.dispatch_refused` | absent: no dispatch of the ticket has failed since the last that didn't (#824) |
 | `pushed` | `{}`: no ticket branch pushed, nothing to delete |
 | `lessons` | `[]` |
@@ -271,7 +274,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `ci_retry` | absent (ticket field): no gate to retry |
 | `tracker_closed` | `false` (ticket field) |
 | `wave` | `0` (ticket field) |
-| `left_out`, `resolve`, `risk_gate`, `context_risk`, `blocked_reason`, `gate_waits`, `ready_for_human`, `blocked_by`, `blockers_waiting` | absent (ticket fields) |
+| `left_out`, `resolve`, `risk_gate`, `context_risk`, `blocked_reason`, `gate_waits`, `ready_for_human`, `blocked_by`, `blockers_waiting`, `held` | absent (ticket fields) |
 | `questions`, `answers` | `[]` (ticket fields) |
 
 #54 added `events`, `plan.suite_command`, `plan.orchestrator`, the ticket's `tracker_closed`, and (with the two-tier scripts) `integration.worktree`, `integration.base`, the ticket's `worktree`, `base` and `suite`. It also let a ticket's `cost_usd` fall back to the session's `total_cost_usd` when the result file has none. Reviewed in #96: none of these changed the meaning or type of a field that existed before (the cost fallback only fills a value that was `null`), so none needed a bump.
@@ -330,6 +333,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `guardrail-base-kept` (`wave`, `ref_commit`, `in_force`, `decision`: the Artisan kept the guardrails as of the run's base) for the run's own steps
 - `halted` (`wave`, `tickets`; `reason: "orchestrator-exit"` when the Artisan answered an orchestrator-exit decision `halt`)
 - and `resumed` (`wave`) for the run as a whole
+- `branch-moved` (`ticket`, `from`, `to`, `commit`: attempt 1's dispatch renamed a branch this run didn't make to `stale/agent-<t>-<run id>`; `commit` is its tip, #977)
 - `dispatch-refused` (`ticket`, `wave`, `exit`: a dispatch of a dispatchable ticket failed and left it queued, #824)
 - `orchestrator-exit` (`id`, `attempt`, `wave`, `cause`, `tickets`, `detail`, `restarts`: an orchestrator exited without finishing its wave and a decision was queued, #171)
 - `relaunch` (`id`, `attempt`, `wave`, `why`, `tickets`: `wave.sh relaunch` stopped that orchestrator at a safe point, #910; its exit is clean (`exit.relaunch: {why, at}`), counts no restart, and the next one is named ` (relaunched)`; `tickets` are those it left unfinished, which the relaunched one carries on)
@@ -345,6 +349,7 @@ Every event that changes a ticket is appended to `events` in the same one-step r
 - `pulled` and `provisional-shown`
 - `ruled` (`ticket`, `question`, `ruling`, `took_recommendation`, `needed_decision_chat`) once per ruling `questions.sh sync` reads
 - `block-added` (`ticket`, `question`, `status`) once, when `questions.sh sync` reads an `Add the block:` ruling on an open decision a finding raised
+- `held`, `released` (`ticket`), `override-set` (`key`, `value`): a `lever.sh hold`, `release` or `set` the sweep applied, each with `by`, `why` when given and `request` (the `levers/req-<n>` id); `lever.sh files` logs `plan-set` with the same. A refused one is `lever-refused` (`lever`, `why`, `request`, `ticket` when it names one). A held ticket carries `tickets.<t>.held` (`why`, `by`, `at`) until released.
 - `lever-refused` (`decision`, `choice`, `why`, `written_at`) once, when a sweep finds a ruling in `levers/` it can no longer apply (`lever.sh decide`, `references/run-levers.md`)
 - `rejected` (`ticket`, `question`, `pulled`, `follow_up?`)
 - and for slice gates `gate-opened` (`gate`, `issue`, `tickets`, `dependents`)

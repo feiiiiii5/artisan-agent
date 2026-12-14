@@ -837,3 +837,110 @@ test_the_runs_own_prs_leave_out_the_urgent_ticket() {
     | .end_gate = {status: "approved", boundary: {value: "ticket"}}' --arg c "$(git -C "$PROJECT" rev-parse run/r1)"
   assert_eq "1" "$("$E" prs "$RUN_DIR" --json | jq -r '[.[].tickets[]] | join(",")')"
 }
+
+# --------------------------------------------- hold, release, set, files (#912)
+
+WW="$PLUGIN_ROOT/scripts/wave-width.sh"
+
+# Scope ["1","2"], both queued and on the frontier.
+two_on_the_frontier() {
+  setup_levers '["1","2"]'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.frontier = ["1","2"]'
+}
+pick() { "$WW" pick "$RUN_DIR" 2>"$TEST_TMPDIR/pick.err" | tr '\n' ' '; }
+
+test_a_held_ticket_is_not_picked_or_dispatched_until_released() {
+  two_on_the_frontier
+  "$L" hold "$RUN_DIR" 1 --why "wait for the release" >/dev/null
+  assert_eq "2 " "$(pick)"
+  assert_contains "$(cat "$TEST_TMPDIR/pick.err")" "held #1: held by the Artisan: wait for the release"
+  assert_status 10 "$WW" check "$RUN_DIR" 1
+  "$L" release "$RUN_DIR" 1 >/dev/null
+  assert_eq "1 2 " "$(pick)"
+}
+
+test_a_hold_made_under_the_orchestrators_lock_holds_before_and_after_the_sweep() {
+  two_on_the_frontier
+  orchestrator_takes_the_lock
+  out=$("$L" hold "$RUN_DIR" 1)
+  assert_contains "$out" "orchestrator holds the state lock"
+  assert_eq "2 " "$(pick)" "held before the sweep"
+  ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "held")] | length')" "applied once"
+  assert_eq "2 " "$(pick)"
+}
+
+test_holding_a_ticket_that_is_not_in_the_run_is_refused() {
+  setup_levers
+  assert_status 6 "$L" hold "$RUN_DIR" 9
+}
+
+test_a_run_number_set_under_the_lock_takes_effect_at_the_next_sweep() {
+  setup_levers
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config = $c' --argjson c "$("$SCRIPTS/config.sh" defaults)"
+  orchestrator_takes_the_lock
+  out=$("$L" set "$RUN_DIR" max_agents 3 --why "more room")
+  assert_contains "$out" "orchestrator holds the state lock"
+  assert_eq 2 "$(state_get '.plan.max_agents')"
+  ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  assert_eq 3 "$(state_get '.plan.max_agents')"
+  assert_eq "max_agents 3 more room" "$(state_get '.events[] | select(.event == "override-set") | "\(.key) \(.value) \(.why)"')"
+}
+
+test_set_refuses_an_unknown_key_or_a_bad_value_as_state_override_does() {
+  setup_levers
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config = $c' --argjson c "$("$SCRIPTS/config.sh" defaults)"
+  local pair= want= got= rc= rc2=
+  for pair in "no_such_key 3" "max_agents lots" "max_agents -1"; do
+    rc=0; want=$("$SCRIPTS/state.sh" override "$RUN_DIR" $pair 2>&1) || rc=$?
+    rc2=0; got=$("$L" set "$RUN_DIR" $pair 2>&1) || rc2=$?
+    assert_eq "$rc" "$rc2" "$pair"
+    want=${want##*: }
+    assert_contains "$got" "$want"
+  done
+  assert_eq 0 "$(ls "$RUN_DIR"/levers 2>/dev/null | wc -l | tr -d ' ')" "nothing queued"
+}
+
+test_files_changed_under_the_lock_apply_at_the_next_sweep_and_are_logged() {
+  setup_levers
+  orchestrator_takes_the_lock
+  "$L" files "$RUN_DIR" 1 c/x.sh c/y.sh >/dev/null
+  assert_eq '["a/"]' "$(state_get '.plan.tickets["1"].expected_files | tojson')"
+  ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  assert_eq '["c/x.sh","c/y.sh"]' "$(state_get '.plan.tickets["1"].expected_files | tojson')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "plan-set" and .ticket == "1")] | length')"
+}
+
+test_a_refused_files_change_is_printed_and_logged() {
+  setup_levers
+  local rc=0 out=
+  out=$("$L" files "$RUN_DIR" 9 c/x.sh 2>&1) || rc=$?
+  assert_eq 6 "$rc"
+  assert_contains "$out" "not in the approved scope"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "lever-refused" and .ticket == "9")] | length')"
+  orchestrator_takes_the_lock
+  rc=0; out=$("$L" files "$RUN_DIR" 8 c/x.sh 2>&1) || rc=$?
+  assert_eq 6 "$rc"
+  assert_contains "$out" "not in the approved scope"
+  ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "lever-refused" and .ticket == "8")] | length')"
+}
+
+test_tickets_sharing_only_a_one_entry_per_line_file_are_dispatched_together() {
+  two_on_the_frontier
+  "$L" files "$RUN_DIR" 1 a/x.sh scripts/README.md >/dev/null
+  "$L" files "$RUN_DIR" 2 b/x.sh scripts/README.md >/dev/null
+  assert_eq "1 2 " "$(pick)"
+  "$L" files "$RUN_DIR" 2 a/x.sh plugins/p/references/state-file.md >/dev/null
+  assert_eq "1 " "$(pick)" "a real shared file still serialises"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.one_entry_per_line_files = []'
+  "$L" files "$RUN_DIR" 2 b/x.sh scripts/README.md >/dev/null
+  assert_eq "1 " "$(pick)" "the list is the config's"
+}
+
+test_a_run_whose_queued_tickets_are_all_held_says_so_rather_than_launch() {
+  setup_levers
+  "$L" hold "$RUN_DIR" 1 >/dev/null
+  assert_contains "$("$W" status "$RUN_DIR" 2>&1)" "held by the Artisan"
+}

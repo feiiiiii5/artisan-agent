@@ -12,6 +12,8 @@ A wave is as wide as the **smallest** of:
 | The ready tickets | the frontier the reconciler computed: queued, open, every blocker merged into the integration branch |
 | The tickets whose expected file sets don't overlap | `plan.tickets.<t>.expected_files` |
 
+Files that hold one entry per line (config `one_entry_per_line_files`, by default `scripts/README.md` and `references/state-file.md`) don't by themselves make two tickets overlap. A ticket the Artisan holds (`lever.sh hold`) is never picked.
+
 `wave-width.sh pick <run folder>` applies all three to the frontier, in ticket order, and prints the tickets to dispatch now; each one it holds back gets a line on stderr (`held #14: overlaps #12: both expect src/export/`). Dispatch exactly what it prints.
 
 **Expected files.** The plan step writes, per ticket, the paths it expects the ticket to touch, from the repo root: `"expected_files": ["src/export/", "tests/test_export.py"]`. A path ending in `/` covers everything under it. Two tickets overlap when a path of one equals, or lies under a directory of, the other's. A ticket with no `expected_files` is taken to overlap everything and runs alone in its wave: an undeclared ticket may touch anything, and parallelism that costs merge rework isn't worth having.
