@@ -21,12 +21,15 @@
 #                       worker shows as building until its record arrives
 #   verifying           from `result` or `verify` to `verified`
 #   waiting_for_gate    from a passing `verified` to its `merge-gate` or
-#                       `merge-batch`: the merge queue
+#                       `merge-batch`: the merge queue, or behind the tickets in
+#                       the gate (#978). A verdict that is neither pass nor fail
+#                       stays verifying
 #   in_gate             from `merge-gate` or `merge-batch` to `merge` (the CI
 #                       wait, or the local suite)
 #   waiting_on_review   after a `failed` that blocked the ticket; and an open
 #                       ticket `blocked`, or `queued` behind a gate (gate_waits)
-#                       is in it now
+#                       is in it now. A `returned` ticket is verifying or
+#                       bound for the gate, whatever its last event
 # A ticket ends at `merge` or `closed`. Time in a stage is the gap to the
 # ticket's next stage, or to now for its last.
 #
@@ -64,7 +67,8 @@ STAGES_JQ='
   def event_stage($t):
     if .event == "dispatch" then "building"
     elif .event == "result" or .event == "verify" then "verifying"
-    elif .event == "verified" then (if .verdict == "pass" then "waiting_for_gate" else "queued" end)
+    elif .event == "verified" then
+      {pass: "waiting_for_gate", fail: "queued"}[.verdict // "fail"] // "verifying"
     elif .event == "merge-gate" or .event == "merge-batch" then "in_gate"
     elif .event == "merge" or .event == "closed" then "done"
     # Back to the merge queue: a gate that gave no verdict or was abandoned,
@@ -94,18 +98,28 @@ STAGES_JQ='
   def held_stage($k):
     if $k.status == "blocked" or ($k.status == "queued" and ($k.gate_waits // []) != []) then "waiting_on_review"
     else null end;
+  # A returned ticket is verifying or bound for the gate, whatever the last
+  # event says (#978).
+  def returned_stage($k; $stage):
+    if $k.status != "returned" or ([$stage] | inside(["verifying", "waiting_for_gate", "in_gate"])) then null
+    elif $k.evidence.verdict == "pass" then "waiting_for_gate"
+    else "verifying" end;
   def gate_issue($t):
     [(.review_gates // [])[], (.exception_gates // [])[]
      | select((.tickets // [.ticket]) | map(tostring) | index($t))
      | select(.status == "open" or .status == null or .status == "waiting")]
     | map(if .issue then "gate issue #\(.issue)" else "gate \(.id)" end) | first;
+  def gate_tickets: [.ticket // empty] + (.tickets // []) | map(tostring) | unique;
   def waits_on($t; $k; $stage):
     if $stage == "building" then (if $k.pid then "worker pid \($k.pid)" else "its worker" end)
     elif $stage == "verifying" then "the verifier"
-    elif $stage == "waiting_for_gate" then "the merge queue"
+    elif $stage == "waiting_for_gate" then
+      ((.merge_gate // null) as $g
+       | if $g == null then "the merge queue"
+         else "behind " + ($g | gate_tickets | map("#\(.)") | join(", ")) end)
     elif $stage == "in_gate" then
       ((.merge_gate // null) as $g
-       | if $g != null and ([$g.ticket // empty] + ($g.tickets // []) | map(tostring) | index($t)) then
+       | if $g != null and ($g | gate_tickets | index($t)) then
            # The run URL once the gate has it, else the gate workflow
            # runs on the gate branch: a link to the run before its id is known.
            ($g.url // (if ($g.mode // "") != "ci" then "the local suite"
@@ -129,7 +143,8 @@ STAGES_JQ='
      | ($s | timeline($t; $start; $now)) as $tl
      | ($k.status // "queued" | open_status) as $open
      | (($tl | last) as $l
-        | if $open then $l + {stage: (held_stage($k) // (if $l.stage == "done" then "queued" else $l.stage end))}
+        | if $open then $l + {stage: (held_stage($k) // returned_stage($k; $l.stage)
+              // (if $l.stage == "done" then "queued" else $l.stage end))}
           else $l end) as $cur
      | ($tl[:-1] + [$cur]) as $tl
      # Each attempt'\''s build time split by its seconds per stage (#549).
