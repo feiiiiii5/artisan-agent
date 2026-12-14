@@ -1076,11 +1076,11 @@ EOF
 ticket_table() {
   local view=
   view=$("$SCRIPT_DIR/stages.sh" json "$RUN_DIR" 2>/dev/null) || view=null
-  jq -r --argjson view "$view" '
+  jq -r --slurpfile view <(printf '%s' "$view") '
     def returned_status:
-      {verifying: "verifying", in_gate: "in the merge gate",
+      {verifying: "verifying", in_gate: "in the merge gate", waiting_on_review: "waiting on a review",
        waiting_for_gate: ("waiting for the merge gate"
-         + (.waits_on | if startswith("behind ") then " \(.)" else "" end))}[.stage // ""] // "returned";
+         + (if .behind then " behind \(.behind)" else "" end))}[.stage // ""] // "returned";
     . as $s
     | ($s.plan.waves // []) as $w
     | "| Ticket | Wave | Model | Status |",
@@ -1088,7 +1088,7 @@ ticket_table() {
       ( $s.plan.scope[] as $t | $s.tickets[$t] as $k | $s.plan.tickets[$t] as $p
         | ([$w | to_entries[] | select(.value | index($t)) | .key + 1] | first // "-") as $wave
         | "| #\($t) (\($p.title // "untitled")) | \($wave) | \($p.model // "-") | "
-          + (if $k.status == "returned" then $view.tickets[$t] // {} | returned_status else $k.status end)
+          + (if $k.status == "returned" then $view[0].tickets[$t] // {} | returned_status else $k.status end)
           + (if $k.status == "merged" then " as \($k.merge_commit[0:7])"
                 + (if $k.tracker_closed then ", closed" else ", not closed yet" end)
              elif $k.status == "blocked" then ": \($k.blocked_reason // ($k.failures | last | .reason) // "see decisions")"

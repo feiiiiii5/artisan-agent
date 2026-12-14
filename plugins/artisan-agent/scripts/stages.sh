@@ -28,13 +28,15 @@
 #                       wait, or the local suite)
 #   waiting_on_review   after a `failed` that blocked the ticket; and an open
 #                       ticket `blocked`, or `queued` behind a gate (gate_waits)
-#                       is in it now. A `returned` ticket is verifying or
-#                       bound for the gate, whatever its last event
+#                       is in it now
+# A `returned` ticket's stage comes from the state instead (#978): waiting on a
+# review at an open urgent gate, in the gate while merge_gate names it, waiting
+# for the gate with a passing verdict for this attempt, else verifying.
 # A ticket ends at `merge` or `closed`. Time in a stage is the gap to the
 # ticket's next stage, or to now for its last.
 #
 # JSON shape:
-#   {now, summary (the "Time by stage:" line), tickets: {<t>: {status, stage, since, minutes, waits_on, tool_failures}},
+#   {now, summary (the "Time by stage:" line), tickets: {<t>: {status, stage, since, minutes, waits_on, behind, tool_failures}},
 #    totals_seconds: {<stage>: seconds}, totals_minutes: {<stage>: minutes},
 #    first_attempt: {judged, passed, share}, tool_failures: N,
 #    tool_failures_by_ticket: {<t>: N}}
@@ -98,28 +100,34 @@ STAGES_JQ='
   def held_stage($k):
     if $k.status == "blocked" or ($k.status == "queued" and ($k.gate_waits // []) != []) then "waiting_on_review"
     else null end;
-  # A returned ticket is verifying or bound for the gate, whatever the last
-  # event says (#978).
-  def returned_stage($k; $stage):
-    if $k.status != "returned" or ([$stage] | inside(["verifying", "waiting_for_gate", "in_gate"])) then null
-    elif $k.evidence.verdict == "pass" then "waiting_for_gate"
+  def gate_tickets: [.ticket // empty] + (.tickets // []) | map(tostring) | unique;
+  def in_merge_gate($t): (.merge_gate // null) | . != null and (gate_tickets | index($t)) != null;
+  # Where the state puts a returned ticket (#978): events miss a red base, a
+  # criteria change and a ticket returned by a repair. Null for any other.
+  def returned_stage($t; $k):
+    if $k.status != "returned" then null
+    elif .urgent_gates[$t].status == "open" then "waiting_on_review"
+    elif in_merge_gate($t) then "in_gate"
+    elif $k.evidence.verdict == "pass" and $k.evidence.attempt == $k.attempts then "waiting_for_gate"
     else "verifying" end;
+  # The tickets in the gate ahead of one that waits for it.
+  def behind($stage):
+    if $stage == "waiting_for_gate" and .merge_gate != null
+    then .merge_gate | gate_tickets | map("#\(.)") | join(", ") else null end;
   def gate_issue($t):
     [(.review_gates // [])[], (.exception_gates // [])[]
      | select((.tickets // [.ticket]) | map(tostring) | index($t))
      | select(.status == "open" or .status == null or .status == "waiting")]
+    + [.urgent_gates[$t] // empty | select(.status == "open")]
     | map(if .issue then "gate issue #\(.issue)" else "gate \(.id)" end) | first;
-  def gate_tickets: [.ticket // empty] + (.tickets // []) | map(tostring) | unique;
   def waits_on($t; $k; $stage):
     if $stage == "building" then (if $k.pid then "worker pid \($k.pid)" else "its worker" end)
     elif $stage == "verifying" then "the verifier"
     elif $stage == "waiting_for_gate" then
-      ((.merge_gate // null) as $g
-       | if $g == null then "the merge queue"
-         else "behind " + ($g | gate_tickets | map("#\(.)") | join(", ")) end)
+      (behind($stage) | if . == null then "the merge queue" else "behind \(.)" end)
     elif $stage == "in_gate" then
       ((.merge_gate // null) as $g
-       | if $g != null and ($g | gate_tickets | index($t)) then
+       | if in_merge_gate($t) then
            # The run URL once the gate has it, else the gate workflow
            # runs on the gate branch: a link to the run before its id is known.
            ($g.url // (if ($g.mode // "") != "ci" then "the local suite"
@@ -143,7 +151,7 @@ STAGES_JQ='
      | ($s | timeline($t; $start; $now)) as $tl
      | ($k.status // "queued" | open_status) as $open
      | (($tl | last) as $l
-        | if $open then $l + {stage: (held_stage($k) // returned_stage($k; $l.stage)
+        | if $open then $l + {stage: (held_stage($k) // ($s | returned_stage($t; $k))
               // (if $l.stage == "done" then "queued" else $l.stage end))}
           else $l end) as $cur
      | ($tl[:-1] + [$cur]) as $tl
@@ -159,13 +167,13 @@ STAGES_JQ='
           elif .stage == "done" then {}
           else {(.stage): $d} end] as $parts
      | {ticket: $t, status: ($k.status // "queued"), open: $open, parts: $parts,
-        cur: $cur, waits: (if $open then ($s | waits_on($t; $k; $cur.stage)) else null end)}] as $rows
+        cur: $cur, behind: (if $open then ($s | behind($cur.stage)) else null end), waits: (if $open then ($s | waits_on($t; $k; $cur.stage)) else null end)}] as $rows
   | ([$rows[].parts[] | to_entries[]] | group_by(.key)
      | map({key: .[0].key, value: (map(.value) | add)}) | from_entries) as $tot
   | {now: $now,
      tickets: ([$rows[] | select(.open)
        | {key: .ticket, value: {status, stage: .cur.stage, since: .cur.from,
-          minutes: ((($now - .cur.from) / 60) | floor), waits_on: .waits,
+          minutes: ((($now - .cur.from) / 60) | floor), waits_on: .waits, behind,
           tool_failures: ($tf[.ticket] // 0)}}] | from_entries),
      totals_seconds: ([stage_order[] as $k | select($tot[$k] != null) | {key: $k, value: $tot[$k]}] | from_entries),
      totals_minutes: ([stage_order[] as $k | select($tot[$k] != null) | {key: $k, value: (($tot[$k] / 60) | floor)}] | from_entries),
