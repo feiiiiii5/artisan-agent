@@ -22,7 +22,9 @@
 #       flight, or returned and not yet merged. A ticket that merged, is
 #       blocked or waits at a gate, or failed and waits to retry, holds
 #       nothing (#708). Also 10 for a ticket the Artisan holds; an urgent
-#       ticket is refused for that only. wave.sh dispatch calls it.
+#       ticket is refused for that only. wave.sh dispatch calls it. 25: the run
+#       is paused (lever.sh pause); an urgent ticket is not held by it, and
+#       pick holds every other one.
 #
 # A ticket's expected file set is plan.tickets.<t>.expected_files: paths from
 # the repo root, a path ending in "/" meaning everything under it. Two sets
@@ -87,21 +89,17 @@ WIDTH_JQ="$STATE_JQ_DEFS$PATHS_JQ"'
                      else "both expect \($hit)" end)}) // null;
 '
 
-# The lever requests of the run, oldest first.
-requests_json() { # run-dir
-  local f=
-  for f in "$1"/levers/req-*.json; do [ ! -f "$f" ] || cat "$f"; done | jq -sc .
-}
-
 cmd_check() {
   local file="$1" t="$2" hit=
   hit=$(jq -r --arg t "$t" --argjson requests "$REQUESTS" "$WIDTH_JQ"'
     hold($t) as $h
-    | if $h != null then "is \(hold_line($h))"
+    | pause_now($requests) as $p
+    | if $h != null then "10 is \(hold_line($h))"
       elif .tickets[$t].urgent == true then ""
-      else in_the_way($t; peers($t)) | if . == null then "" else "overlaps #\(.ticket): \(.why)" end
+      elif $p != null then "25 waits: the run is \(pause_line($p))"
+      else in_the_way($t; peers($t)) | if . == null then "" else "10 overlaps #\(.ticket): \(.why)" end
       end' "$file")
-  [ -z "$hit" ] || state_die 10 "wave-width.sh: #$t can't be dispatched now: it $hit"
+  [ -z "$hit" ] || state_die "${hit%% *}" "wave-width.sh: #$t can't be dispatched now: it ${hit#* }"
 }
 
 cmd_pick() {
@@ -109,10 +107,12 @@ cmd_pick() {
   jq -r --argjson requests "$REQUESTS" "$WIDTH_JQ"'
     . as $s
     | ($s.plan.max_agents // 5) as $max
+    | pause_now($requests) as $paused
     | ([$s.tickets[] | select(.status == "in_flight" and ((.urgent // false) | not))] | length) as $busy
     | reduce ($s.frontier // [])[] as $t ({picked: [], held: []};
         if ($s.tickets[$t].status // "") != "queued" then .
         elif ($s | hold($t)) != null then .held += ["held #\($t): \(hold_line($s | hold($t)))"]
+        elif $paused != null then .held += ["held #\($t): the run is \(pause_line($paused))"]
         elif ((.picked | length) + $busy) >= $max then
           .held += ["held #\($t): no free slot (Max Agents \($max), \($busy) in flight)"]
         else .picked as $p | ($s | in_the_way($t; peers($t) + $p)) as $hit
@@ -139,7 +139,7 @@ cmd_pick() {
 cmd=$1
 state_require_run_dir "$2"
 FILE=$(state_file "$2")
-REQUESTS=$(requests_json "$2")
+REQUESTS=$(state_lever_requests "$2")
 state_valid_file "$FILE" || state_die 1 "wave-width.sh: $(state_version_message "$FILE")"
 case "$cmd" in
   pick) [ $# -eq 2 ] || usage; cmd_pick "$FILE" ;;

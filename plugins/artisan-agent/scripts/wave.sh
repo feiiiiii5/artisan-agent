@@ -267,6 +267,8 @@
 #       the returned tickets still to verify. It then verifies them and exits;
 #       the exit is clean (exit.parked "ci"), counts no restart and frees the
 #       lock for unpark-ci. 1: not idle.
+#       Also 0, "idle: paused", when the run is paused (lever.sh pause) with
+#       nothing in flight, left to verify or merge, or urgent to dispatch.
 #   wave.sh block <run-dir> <ticket> <reason>
 #       block a returned ticket the orchestrator won't merge (its diff misses
 #       the expected output): queues an exception decision, logs the event.
@@ -309,7 +311,8 @@
 # 17 the overrun gate holds dispatch, 18 parked on plan usage, 19 parked on
 # CI, 20 the merge gate is still running, 21 launch: main changed a product
 # guardrail but the run's base is not in it, a decision is waiting, 23 launch:
-# an orchestrator-exit decision is waiting, 24 launch: the suite host failed
+# an orchestrator-exit decision is waiting, 25 dispatch: the run is paused,
+# 24 launch: the suite host failed
 # its preflight. One table of every code, with
 # verify.sh's: scripts/README.md, "Exit status".
 #
@@ -495,7 +498,7 @@ check_orchestrator_exit() { # id attempt wave classification
     | [.tickets | to_entries[] | .key as $t | .value as $k
      | select((($k.wave // 0) > 0 and $k.wave <= $w) or $k.dispatch_refused.wave == $w)
      | ($k | verified_pass) as $passed
-     | if $k.status == "queued" and $k.dispatch_refused.wave == $w and $s.ci_park == null and $s.base_park == null
+     | if $k.status == "queued" and $k.dispatch_refused.wave == $w and $s.ci_park == null and $s.base_park == null and $s.paused == null
        then {ticket: $t, why: "queued, its dispatch refused (exit \($k.dispatch_refused.exit))", cause: "dispatch-refused"}
        elif $k.status == "in_flight" then {ticket: $t, why: "in flight, no verdict", cause: "no-verdict"}
        elif $k.status != "returned" then empty
@@ -1248,11 +1251,14 @@ cmd_status() {
             parked="$parked
 $reviews"
           fi ;;
+        paused) parked="the run waits on the Artisan: it is paused and nothing is in flight; lift it with lever.sh resume $RUN_DIR" ;;
         base) parked="parked base: $(base_red_line); clear it with wave.sh unpark-base once the base is fixed" ;;
       esac
       ;;
   esac
   echo "next: $next"
+  get -r --argjson requests "$(state_lever_requests "$RUN_DIR")" \
+    "$STATE_JQ_DEFS"'pause_now($requests) | select(. != null) | pause_line(.)'
   [ "$next" != launch ] || restart_line
   [ "$next" != decide ] || { exit_decision_lines; end_gate_setup_lines; }
   [ "$next" != parked ] || echo "$parked"
@@ -3317,6 +3323,11 @@ cmd_park_idle() {
   local idle="" toverify=""
   idle=$(get '.ci_park != null and .merge_gate == null
     and ([.tickets[] | select(.status == "in_flight")] | length) == 0')
+  if [ "$idle" != true ] \
+     && [ "$(get "$STATE_JQ_DEFS"'.ci_park == null and .paused != null and pause_drained')" = true ]; then
+    echo "idle: paused ($(get -r '.paused.why')); report and exit"
+    return 0
+  fi
   [ "$idle" = true ] || { echo "not idle"; return 1; }
   toverify=$(get -r "$STATE_JQ_DEFS"'[.tickets | to_entries[] | select(.value.status == "returned" and (.value | verified_pass | not)) | "#" + .key] | join(", ")')
   echo "idle: parked on CI ($(get -r '.ci_park.why')); verify ${toverify:-nothing}, then report and exit"

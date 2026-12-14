@@ -61,7 +61,12 @@
 #   lever.sh files <run-dir> <ticket> <path>... [--why W]
 #       replace the ticket's expected_files, as state.sh set-plan does. 6: the
 #       ticket is not in the run; the refusal is printed and logged.
-#       All four queue in levers/req-<n>.json and are applied by a sweep: at
+#   lever.sh pause <run-dir> [--why W] [--by NAME]
+#   lever.sh resume <run-dir> [--why W] [--by NAME]
+#       stop dispatching, or start again. While paused wave.sh dispatch refuses
+#       (25) every ticket but an urgent one; workers in flight carry on. A
+#       pause counts from the moment it is asked. 6: resume with no pause.
+#       All six queue in levers/req-<n>.json and are applied by a sweep: at
 #       once, or the orchestrator's next while it holds the lock.
 #   lever.sh pending <run-dir>
 #       the urgent tickets still to dispatch, one per line (the orchestrator
@@ -392,6 +397,21 @@ cmd_files() {
   fi
 }
 
+cmd_pause() { # pause|resume run-dir [--why W] [--by NAME]
+  local kind="$1" why= by=Artisan
+  shift
+  open_run "${1:-}"
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --why) [ $# -ge 2 ] || usage; why=$2; shift 2 ;;
+      --by) [ $# -ge 2 ] || usage; by=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  request "$kind" "$(jq -nc --arg by "$by" --argjson at "$(state_now)" '{by: $by, at: $at}')" "$why"
+}
+
 cmd_pending() {
   open_run "${1:-}"
   get -r '.tickets | to_entries[] | select(.value.urgent == true and .value.status == "queued" and .value.held == null) | .key'
@@ -409,6 +429,8 @@ case "$cmd" in
   release) cmd_hold release "$@" ;;
   set) cmd_set "$@" ;;
   files) cmd_files "$@" ;;
+  pause) cmd_pause pause "$@" ;;
+  resume) cmd_pause resume "$@" ;;
   pending) [ $# -eq 1 ] || usage; cmd_pending "$@" ;;
   *) usage ;;
 esac

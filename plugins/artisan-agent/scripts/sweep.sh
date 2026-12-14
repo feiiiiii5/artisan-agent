@@ -220,6 +220,12 @@ LEVER_JQ='
         try (.plan |= run_override($q.key; $q.value | parse_value)
              | event({event: "override-set", key: $q.key, value: $q.value} + $ev; $now))
         catch refused(.)
+      elif $q.kind == "pause" then
+        .paused = {why: ($q.why // ""), by: $q.by, since: (.paused.since // $q.at)}
+        | event({event: "paused"} + $ev; $now)
+      elif $q.kind == "resume" then
+        if .paused == null then refused("the run is not paused")
+        else .paused = null | event({event: "resumed"} + $ev; $now) end
       elif .tickets[$q.ticket] == null or (.plan.scope | map(tostring) | index($q.ticket)) == null then
         refused("#\($q.ticket): it is not in the approved scope")
       elif $q.kind == "hold" then

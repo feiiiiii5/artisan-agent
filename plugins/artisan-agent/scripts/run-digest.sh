@@ -116,6 +116,8 @@ echo
 echo "Where it is: $orch; $summary. Run folder: \`$run_dir\`."
 [ "$(get '.halted != null')" != true ] \
   || get '"**Halted:** \(.halted.reason). Nothing launches until the Artisan decides."'
+jq -r --argjson requests "$(state_lever_requests "$run_dir")" \
+  "$STATE_JQ_DEFS"'pause_now($requests) | select(. != null) | pause_line(.)' "$FILE"
 ci_wait=$(jq -r "$STATE_JQ_DEFS"'ci_wait | select(.merges != [])
   | "CI wait: \(.total_minutes) min in total; "
     + ([.merges[] | "\(if .batch then "merge batch \(.batch) (\(.tickets | map("#" + .) | join(", ")))" else "#\(.ticket)" end) \(.minutes) min"] | join(", "))' "$FILE")
