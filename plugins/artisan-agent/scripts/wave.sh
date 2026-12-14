@@ -1435,8 +1435,9 @@ cmd_dispatch() {
   # once, whatever blocks it or runs beside it.
   if [ "$urgent" != true ]; then
     check_blockers "$t"
-    "$SCRIPT_DIR/wave-width.sh" check "$RUN_DIR" "$t" || exit $?
   fi
+  # The Artisan's hold, and for a ticket that is not urgent the overlap.
+  "$SCRIPT_DIR/wave-width.sh" check "$RUN_DIR" "$t" || exit $?
   # From here the ticket is dispatchable: a refusal is recorded, so the
   # orchestrator's exit can't pass as completed with it still queued (#824).
   REFUSED_TICKET=$t
