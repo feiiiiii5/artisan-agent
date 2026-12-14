@@ -288,6 +288,10 @@ merge_gate_minutes_limit: 6
 #     - .claude-plugin/marketplace.json
 merge_gate_skip_paths: []
 
+# Files that hold one entry per line (#912). Two tickets that share only these
+# are still dispatched together. A name matches that path anywhere in the tree.
+one_entry_per_line_files: [scripts/README.md, references/state-file.md]
+
 # How to capture one step of a user journey from a running build (#323), for
 # the design stage and build. A shell command run by scripts/capture.sh in
 # the repo root, with ARTISAN_CAPTURE_STEP (the step's name) and
