@@ -993,3 +993,17 @@ test_status_and_the_digest_show_the_pause_and_an_idle_paused_orchestrator_exits(
   "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "in_flight"'
   assert_status 1 "$W" park-idle "$RUN_DIR"
 }
+
+test_a_paused_run_with_a_red_base_is_idle_and_parked_and_an_unswept_resume_ends_the_idle() {
+  setup_levers
+  "$L" pause "$RUN_DIR" --why release >/dev/null
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "returned" | .base_park = {ticket: "1", why: "red"}'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].attempts = 1
+    | .tickets["1"].evidence = {attempt: 1, verdict: "pass"}'
+  assert_contains "$("$W" park-idle "$RUN_DIR")" "idle: paused"
+  local holder; holder=$(start_worker)
+  "$SCRIPTS/state.sh" unlock "$RUN_DIR"
+  "$SCRIPTS/state.sh" lock "$RUN_DIR" "$holder"
+  ( unset ARTISAN_WRITER_PID; "$L" resume "$RUN_DIR" >/dev/null )
+  assert_status 1 "$W" park-idle "$RUN_DIR"
+}

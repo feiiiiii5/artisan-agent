@@ -310,6 +310,8 @@ HELD_JQ='
   if ($moving | length) > 0 or ($all | length) == 0 then empty
   elif .halted != null then {reason: "the run is \(halted_line)", tickets: $all}
   elif .ci_park != null then {reason: ci_park_line, tickets: $all}
+  elif .paused != null and ([$q[] | select(urgent(.) and (artisan_held(.) | not))] | length) == 0 then
+    {reason: "\(pause_line(.paused)); queued: \(tickets_line($q))", tickets: $q}
   elif $og != null then
     {reason: "the overrun gate \($og.id)\(if $og.issue then " (#\($og.issue))" else "" end) holds every dispatch; queued: \(tickets_line($q))",
      tickets: $q}

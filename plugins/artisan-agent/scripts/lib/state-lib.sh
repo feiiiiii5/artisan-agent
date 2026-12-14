@@ -957,13 +957,19 @@ STATE_JQ_DEFS="$STATE_JQ_DEFS"'
   def pause_line($p):
     "paused: " + (if ($p.why // "") == "" then "no reason given" else $p.why end) + ", since \($p.since | todate)";
   # A paused run with nothing left to finish: no worker in flight, no merge
-  # gate, no returned ticket still to verify or merge (a verified urgent one
-  # ships through its own end gate) and no urgent ticket to dispatch.
+  # gate, no returned ticket still to verify or merge (a verified one the run
+  # cannot merge now does not count: an urgent one ships through its own end
+  # gate, and a red base parks merging but for its rework) and no urgent ticket
+  # to dispatch.
   def pause_drained:
-    .merge_gate == null and .merge_batch == null
+    . as $s
+    | .merge_gate == null and .merge_batch == null
     and ([.tickets[] | select(.urgent == true and .status == "queued" and .held == null)] | length) == 0
     and ([.tickets[] | select(.status == "in_flight"
-                              or (.status == "returned" and ((.urgent == true and verified_pass) | not)))] | length) == 0;
+                              )] | length) == 0
+    and ([.tickets | to_entries[] | .key as $t | .value | select(.status == "returned")
+          | select((verified_pass and (.urgent == true
+              or ($s.base_park != null and (($s.base_park.miss.rework // "") | tostring) != $t))) | not)] | length) == 0;
   def run_all_done:
     . as $s | out_of_run as $o
     | [.plan.scope[] as $t

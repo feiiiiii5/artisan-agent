@@ -208,7 +208,7 @@ lost_with_orchestrator() {
   case "$cls" in "failed vanished"*|"failed crashed"*) return 0 ;; *) return 1 ;; esac
 }
 
-# A request of lever.sh hold, release, set or files (#912). A refused one
+# A request of lever.sh hold, release, set, files (#912), pause or resume (#909). A refused one
 # changes nothing and is logged; either way its event names the request.
 LEVER_JQ='
   def lever_apply($q; $writer; $now):
@@ -254,7 +254,7 @@ sweep() {
   # Work the Artisan approved while a wave held the lock (lever.sh add and
   # urgent leave a request in levers/): it joins the run now.
   local req=
-  # The req- files (hold, release, set, files) come last, after the tickets
+  # The req- files (hold, release, set, files, pause, resume) come last, after the tickets
   # they may name have joined.
   for req in "$RUN_DIR"/levers/[!r]*.json "$RUN_DIR"/levers/req-*.json; do
     [ -f "$req" ] || continue

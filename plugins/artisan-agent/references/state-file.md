@@ -252,6 +252,7 @@ Fields scripts treat as absent-means-default, so a state file from before the fi
 | `overrun_gates` | `[]`: no overrun gate opened |
 | `usage_park` | `null`: dispatch is not parked on plan usage |
 | `quarantined` | `[]`: no test quarantined |
+| `paused` | `null`: dispatch is not paused |
 | `ci_park`, `base_park`, `merge_gate`, `merge_batch`, `restart_pending` | `null`: not parked on CI or on a red base, no merge gate in progress, no merge batch settling and no orchestrator restart waiting |
 | `usage_verdict` | `null`: the guard has not run yet (absent in older files reads the same) |
 | `halted` | `null`: the run is not halted |

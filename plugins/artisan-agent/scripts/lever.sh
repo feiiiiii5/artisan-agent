@@ -315,7 +315,8 @@ cmd_decide() {
   esac
 }
 
-# request kind json: queue a hold, release, set or files request and sweep.
+# request kind json: queue a hold, release, set, files, pause or resume request
+# and sweep.
 # The chat is the only writer of these files, so the count orders them.
 request() {
   local kind="$1" body="$2" why="$3" id= n=1 req= rc=0 refusal=

@@ -429,6 +429,7 @@ Every exit code `wave.sh` and `verify.sh` use (and `checks.sh`'s 7 and 16, `budg
 | 22 | a Human check is still open and not deferred: no PR is cut | `end-gate.sh approve` | answer it (`gate.sh check`) or defer it past the run (`end-gate.sh defer-check`) |
 | 23 | the last orchestrator exited without finishing its wave (#171): an `orchestrator-exit` decision is waiting, nothing launched | `launch` | the Artisan answers `state.sh decide <run-dir> <id> resume\|retry\|halt`, or `launch --resume` |
 | 24 | the suite host failed its preflight (#423, `worker-suite.sh preflight`): the recorded suite failed there within seconds, so its build is broken and every worker would fail the same way; nothing launched, a `preflight-failed` event logged | `launch` | the Artisan fixes the host (a tool on PATH for non-interactive ssh, a missing dependency), then launches again |
+| 25 | the run is paused (`lever.sh pause`): no ticket but an urgent one is dispatched | `dispatch`, `wave-width.sh check` | finish what is in flight; `lever.sh resume` lifts it |
 
 `dispatch` (through `budget.sh guard`) also refuses with 12 while the run is halted.
 

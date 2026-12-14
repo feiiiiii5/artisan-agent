@@ -3324,8 +3324,9 @@ cmd_park_idle() {
   idle=$(get '.ci_park != null and .merge_gate == null
     and ([.tickets[] | select(.status == "in_flight")] | length) == 0')
   if [ "$idle" != true ] \
-     && [ "$(get "$STATE_JQ_DEFS"'.ci_park == null and .paused != null and pause_drained')" = true ]; then
-    echo "idle: paused ($(get -r '.paused.why')); report and exit"
+     && [ "$(get --argjson requests "$(state_lever_requests "$RUN_DIR")" \
+          "$STATE_JQ_DEFS"'.ci_park == null and pause_now($requests) != null and pause_drained')" = true ]; then
+    echo "idle: paused; report and exit"
     return 0
   fi
   [ "$idle" = true ] || { echo "not idle"; return 1; }
