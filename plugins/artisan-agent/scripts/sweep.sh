@@ -220,6 +220,12 @@ LEVER_JQ='
         try (.plan |= run_override($q.key; $q.value | parse_value)
              | event({event: "override-set", key: $q.key, value: $q.value} + $ev; $now))
         catch refused(.)
+      # lever.sh fast-track (#911): the run remembers it until it has resumed.
+      elif $q.kind == "fast-track" then
+        .fast_track = {ticket: $q.ticket, at: $now, by: $q.by, keep_paused: $q.keep_paused}
+        | event({event: "fast-track", ticket: $q.ticket} + $ev; $now)
+      elif $q.kind == "fast-track-done" then
+        .fast_track.done_at = $now | event({event: "fast-track-done", ticket: $q.ticket} + $ev; $now)
       elif $q.kind == "pause" then
         .paused = {why: ($q.why // ""), by: $q.by, since: (.paused.since // $q.at)}
         | event({event: "paused"} + $ev; $now)

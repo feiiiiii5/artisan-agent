@@ -956,6 +956,28 @@ STATE_JQ_DEFS="$STATE_JQ_DEFS"'
       elif $req.kind == "pause" then {why: $req.why, by: $req.by, since: $req.at} else null end;
   def pause_line($p):
     "paused: " + (if ($p.why // "") == "" then "no reason given" else $p.why end) + ", since \($p.since | todate)";
+  # The open fast-track (lever.sh fast-track, #911), or null: as for a pause,
+  # a request the sweep has not applied yet counts.
+  def fast_track_now($requests):
+    . as $s
+    | reduce ($requests[] | select(.kind == "fast-track" or .kind == "fast-track-done")
+        | select(.id as $id | any($s.events[]?; .request == $id) | not)) as $q
+      ($s.fast_track; if $q.kind == "fast-track" then {ticket: $q.ticket} else null end)
+    | if . == null or .done_at != null then null else . end;
+  # Its step and what it waits on, read from the ticket and its urgent gate.
+  def fast_track_line($f):
+    $f.ticket as $t | (.tickets[$t] // {}) as $k | (.urgent_gates[$t] // {}) as $g
+    | (if $k.status == "in_flight" then ["build", "its worker"]
+       elif $k.status == "blocked" then ["blocked", "the Artisan, on its exception decision"]
+       elif $k.status == "merged" then ["relaunch", "lever.sh fast-track-finish"]
+       elif $k.status != "returned" then ["dispatch", "the orchestrator or wave.sh dispatch, on the urgent slot"]
+       elif $k.evidence.verdict != "pass" then ["verify", "the verifier"]
+       elif $g.status == null then ["end gate", "end-gate.sh urgent-open"]
+       elif $g.status == "open" then ["end gate", "approval by the Artisan (end-gate.sh urgent-approve)"]
+       elif $g.pr == null then ["PR", "end-gate.sh urgent-cut"]
+       elif $g.merged_at == null then ["merge", "checks on the PR (lever.sh fast-track-finish)"]
+       else ["sync", "main joining the integration branch (lever.sh fast-track-finish)"] end) as [$step, $on]
+    | "fast-track: #\($t) at \($step); waits on \($on)";
   # A paused run with nothing left to finish: no worker in flight, no merge
   # gate, no returned ticket still to verify or merge (a verified one the run
   # cannot merge now does not count: an urgent one ships through its own end

@@ -1010,3 +1010,85 @@ test_a_paused_run_with_a_red_base_is_idle_and_parked_and_an_unswept_resume_ends_
   ( unset ARTISAN_WRITER_PID; "$L" resume "$RUN_DIR" >/dev/null )
   assert_status 1 "$W" park-idle "$RUN_DIR"
 }
+
+# -------------------------------------------------------------- fast-track (#911)
+
+fast_track() { # ticket, then options
+  local t=$1; shift
+  "$L" fast-track "$RUN_DIR" "$t" --model claude-sonnet-5-5 --estimate-usd 0.25 "$@"
+}
+
+test_fast_track_pauses_the_run_and_dispatches_on_the_urgent_slot_in_one_call() {
+  setup_levers '["1","2"]'
+  export WORKER_SLEEP=30
+  git_quiet -C "$PROJECT" commit --allow-empty -m "main moves on"
+  fast_track 3 --why "the gate is broken" >"$TEST_TMPDIR/out"
+  assert_eq "the gate is broken" "$(state_get '.paused.why')"
+  assert_eq in_flight "$(state_get '.tickets["3"].status')"
+  assert_eq true "$(state_get '.tickets["3"].urgent')"
+  assert_eq "$(git -C "$PROJECT" rev-parse main)" "$(state_get '.tickets["3"].base')"
+  assert_status 25 "$W" dispatch "$RUN_DIR" 1
+  assert_contains "$("$W" status "$RUN_DIR")" "fast-track: #3 at build"
+}
+
+test_fast_track_with_requeue_returns_in_flight_work_to_the_queue_uncharged_and_committed() {
+  setup_levers '["1","2"]'
+  export WORKER_SLEEP=30
+  "$W" dispatch "$RUN_DIR" 1 >/dev/null
+  echo half >"$(state_get '.tickets["1"].worktree')/half.txt"
+  fast_track 3 --requeue >"$TEST_TMPDIR/out"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq 0 "$(state_get '.tickets["1"].failures // [] | length')"
+  assert_eq 1 "$(state_get '.tickets["1"].steering | length')"
+  assert_contains "$(git -C "$PROJECT" show --name-only --format=%s agent/1)" "half.txt"
+  assert_eq in_flight "$(state_get '.tickets["3"].status')"
+}
+
+test_a_refused_fast_track_leaves_the_run_unpaused() {
+  setup_levers '["1","2"]'
+  assert_status 6 fast_track 1
+  assert_eq null "$(state_get '.paused')"
+  assert_eq null "$(state_get '.fast_track')"
+}
+
+test_fast_track_under_the_orchestrators_lock_is_queued_and_status_names_its_step() {
+  setup_levers '["1","2"]'
+  orchestrator_takes_the_lock
+  fast_track 3 >"$TEST_TMPDIR/out"
+  assert_contains "$(cat "$TEST_TMPDIR/out")" "next sweep"
+  assert_contains "$(ARTISAN_WRITER_PID=$ORCH "$W" status "$RUN_DIR")" "fast-track: #3 at dispatch"
+  orch_sweep >/dev/null
+  assert_eq 3 "$(state_get '.fast_track.ticket')"
+  assert_contains "$(ARTISAN_WRITER_PID=$ORCH "$W" status "$RUN_DIR")" "fast-track: #3 at dispatch"
+  assert_eq 3 "$("$L" pending "$RUN_DIR")"
+}
+
+# The urgent ticket returned and passed, as one the fast-track dispatched.
+setup_fast_track_returned() {
+  setup_urgent_returned
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.fast_track = {ticket: "3", at: 1, by: "Artisan", keep_paused: false}
+    | .paused = {why: "fast-track of #3", by: "Artisan", since: 1}'
+  export ARTISAN_CHECK_GRACE_SECONDS=0 ARTISAN_CHECK_POLL_SECONDS=0 FAKE_CLAUDE_SCRIPT_ORCHESTRATOR="$TEST_TMPDIR/orch.sh"
+  echo "sleep 30" >"$FAKE_CLAUDE_SCRIPT_ORCHESTRATOR"
+}
+
+test_fast_track_finish_merges_the_approved_pr_syncs_main_relaunches_and_lifts_the_pause() {
+  setup_fast_track_returned
+  assert_contains "$("$W" status "$RUN_DIR")" "fast-track: #3 at end gate"
+  "$E" urgent-open "$RUN_DIR" 3 >/dev/null
+  assert_status 6 "$L" fast-track-finish "$RUN_DIR" 3
+  "$E" urgent-approve "$RUN_DIR" 3 >/dev/null
+  assert_contains "$("$W" status "$RUN_DIR")" "fast-track: #3 at PR"
+  printf 'b\n' >"$TEST_TMPDIR/body.md"
+  "$E" urgent-cut "$RUN_DIR" 3 --body-file "$TEST_TMPDIR/body.md" >/dev/null
+  assert_contains "$("$W" status "$RUN_DIR")" "fast-track: #3 at merge"
+  git_quiet -C "$PROJECT" merge --no-ff -m "Merge PR 1" agent/3
+  "$L" fast-track-finish "$RUN_DIR" 3 >"$TEST_TMPDIR/out" 2>"$TEST_TMPDIR/err" \
+    || fail "finish failed: $(cat "$TEST_TMPDIR/out" "$TEST_TMPDIR/err")"
+  assert_eq MERGED "$(jq -r .state "$FAKE_GH_DIR/pr-1.json")"
+  assert_eq merged "$(state_get '.tickets["3"].status')"
+  assert_eq null "$(state_get '.paused')"
+  assert_eq 1 "$(state_get '.orchestrators | length')"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "orchestrator-restart")] | length')"
+  case "$("$W" status "$RUN_DIR")" in *fast-track:*) fail "a finished fast-track is still listed" ;; esac
+}

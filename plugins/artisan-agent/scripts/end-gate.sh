@@ -143,6 +143,10 @@
 #       builds pr/<run-id>/urgent-<t> at the ticket's tip (never through the
 #       integration branch), pushes it when there is an origin, opens the PR
 #       to main with the body upstream `pr` wrote. Prints the URL; again, the same.
+#   end-gate.sh urgent-merge <run-dir> <ticket> [--timeout-minutes N]
+#       (#911, lever.sh fast-track-finish) merges the approved ticket's PR once
+#       every check on it has passed, then runs end_gate.release_command when
+#       recorded. 19: checks still running; 1: a check or the merge failed.
 #   end-gate.sh urgent-finish <run-dir> <ticket>
 #       once the Artisan has merged that PR: merges main into the integration
 #       branch in its worktree, runs the plan's full suite there at background
@@ -1416,6 +1420,7 @@ merge_stack() { # [deadline]: with one, each PR's checks must pass first (#861)
 stop_merge() { # n url why
   apply 'event({event: "auto-merge-stopped", n: $n, url: $url, why: $why}; $now)' \
     --argjson n "$1" --arg url "$2" --arg why "$3"
+  [ -z "$U" ] || die "the merge of #$U's PR ($2) stopped: $3. Fix that and run lever.sh fast-track-finish again"
   die "auto-merge stopped at PR $1 ($2): $3. The PRs after it are left open and the run has not ended; fix that and run end-gate.sh finish again, or merge the rest by hand"
 }
 
@@ -1450,7 +1455,7 @@ wait_for_checks() {
       stop_merge "$n" "$u" "no check was reported on it, though the project has workflows (when none is expected, merge it by hand and run finish again)"
     fi
     if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "end-gate.sh: PR $n ($u): checks are still running; nothing more is merged. Run end-gate.sh finish again to wait on" >&2
+      echo "end-gate.sh: PR $n ($u): checks are still running; nothing more is merged. Run $([ -n "$U" ] && echo "lever.sh fast-track-finish" || echo "end-gate.sh finish") again to wait on" >&2
       exit 19
     fi
     sleep "$poll"
@@ -1461,8 +1466,10 @@ wait_for_checks() {
 # fresh worktree of the default branch as merged. Once it has succeeded it is
 # not run again.
 release_run() {
-  local cmd= ref= wt= rc=0 sha=
-  [ -z "$(get -r '.end_gate.released.at // empty')" ] || return 0
+  # An urgent ticket's release is recorded on its own gate, so the run's still runs.
+  local cmd= ref= wt= rc=0 sha= key=.end_gate.released
+  [ -z "$U" ] || key=".urgent_gates[\"$U\"].released"
+  [ -z "$(get -r "$key.at // empty")" ] || return 0
   cmd=$(release_command)
   [ -n "$cmd" ] || die "the release was approved but end_gate.release_command is no longer set"
   ref=$(main_branch)
@@ -1479,9 +1486,9 @@ release_run() {
   git -C "$MAIN" worktree remove --force "$wt" >/dev/null 2>&1 || true
   if [ "$rc" -ne 0 ]; then
     apply 'event({event: "release-failed", commit: $sha, exit: $rc}; $now)' --arg sha "$sha" --argjson rc "$rc"
-    die "the release command failed (exit $rc) at ${sha:0:7}; the PRs are merged and the run has not ended. Fix it and run end-gate.sh finish again"
+    die "the release command failed (exit $rc) at ${sha:0:7}; the PRs are merged and the run has not ended. Fix it and run $([ -n "$U" ] && echo "lever.sh fast-track-finish" || echo "end-gate.sh finish") again"
   fi
-  apply '.end_gate.released = {commit: $sha, at: $now} | event({event: "released", commit: $sha}; $now)' --arg sha "$sha"
+  apply "$key"' = {commit: $sha, at: $now} | event({event: "released", commit: $sha}; $now)' --arg sha "$sha"
   echo "Released ${sha:0:7} with end_gate.release_command."
 }
 
@@ -1701,6 +1708,37 @@ cmd_urgent_cut() {
   echo "$url"
 }
 
+# A fast-tracked urgent ticket (#911): once approved, its PR is merged when
+# every check on it has passed, then end_gate.release_command runs, if recorded.
+cmd_urgent_merge() {
+  urgent_args "$@"
+  shift 2
+  local minutes=30 url= repo= state= sha= err=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --timeout-minutes) [ $# -ge 2 ] || usage; minutes=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  state_is_uint "$minutes" || usage
+  case "$(ustatus)" in
+    ended) return 0 ;;
+    approved) ;;
+    *) refuse "#$U's end gate is not approved" ;;
+  esac
+  url=$(ugate '.urgent_gates[$t].pr.url // empty')
+  [ -n "$url" ] || refuse "cut #$U's PR first (end-gate.sh urgent-cut)"
+  repo=$(get -r .repo)
+  state=$(gh pr view "${url##*/}" -R "$repo" --json state -q .state) || die "could not read $url"
+  if [ "$state" != MERGED ]; then
+    wait_for_checks 1 "$url" $((SECONDS + minutes * 60))
+    err=$(gh pr merge "$url" -R "$repo" --merge ${sha:+--match-head-commit "$sha"} 2>&1 >/dev/null) || stop_merge 1 "$url" "$err"
+    echo "Merged $url."
+  fi
+  apply '.urgent_gates[$t].merged_at //= $now' --arg t "$U"
+  [ -z "$(release_command)" ] || release_run
+}
+
 # Once the urgent PR is merged: main comes into the integration branch, the
 # full suite runs there, and the ticket is merged for the run (it is on main).
 cmd_urgent_finish() {
@@ -1784,6 +1822,7 @@ case "$cmd" in
   urgent-open) cmd_urgent_open "$@" ;;
   urgent-approve) cmd_urgent_approve "$@" ;;
   urgent-cut) cmd_urgent_cut "$@" ;;
+  urgent-merge) cmd_urgent_merge "$@" ;;
   urgent-finish) cmd_urgent_finish "$@" ;;
   status) cmd_status "$@" ;;
   packet) cmd_packet "$@" ;;
