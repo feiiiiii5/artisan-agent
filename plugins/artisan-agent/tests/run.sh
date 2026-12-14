@@ -176,7 +176,7 @@ run_one() {
   done
   rm -rf "$tmp" "$tmp.usage.json" "$tmp.claude" "$markdir"   # lib.sh's usage reading and config folder sit beside the test's folder
   printf '%s\n' "$output" >"$resdir/$idx.out"
-  awk -v a="$started" -v b="$(now)" 'BEGIN { printf "%.2f\n", b - a }' >"$resdir/$idx.secs" # portable: single-line values
+  awk -v a="$started" -v b="$(now)" 'BEGIN { printf "%.2f\n", (b > a ? b - a : 0) }' >"$resdir/$idx.secs" # portable: single-line values
   if [ -n "${TESTS_FAKE_SECS:-}" ]; then
     fake=$(awk -v k="$(basename "$file" .test.sh): $name" \
       'index($0, k " ") == 1 { print substr($0, length(k) + 2); exit }' "$TESTS_FAKE_SECS") # portable: single-line values

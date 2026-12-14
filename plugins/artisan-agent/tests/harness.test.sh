@@ -241,6 +241,8 @@ sample: test_b_fast" "$(awk '{ print $2, $3 }' <<<"$times")" "slowest first: $1"
 test_tests_times_prints_each_tests_seconds_after_the_summary_slowest_first() {
   local out=
   write_fast_secs
+  fake_clock
+  "$FAKE_CLOCK_STEP_BACK"
   out=$(TESTS_FAKE_SECS="$TEST_TMPDIR/secs" TESTS_TIMES=1 "$TESTS_DIR/run.sh" "$FIXTURES/slow-first" 2>&1) || true
   assert_eq "Seconds per test, slowest first:" \
     "$(printf '%s\n' "$out" | sed -n '/^2 passed, 1 failed$/,$p' | sed -n 2p)" "right after the summary: $out"
@@ -250,6 +252,8 @@ test_tests_times_prints_each_tests_seconds_after_the_summary_slowest_first() {
 test_tests_times_lists_the_same_durations_under_parallel_jobs() {
   local out=
   write_fast_secs
+  fake_clock
+  "$FAKE_CLOCK_STEP_BACK"
   out=$(TESTS_FAKE_SECS="$TEST_TMPDIR/secs" TESTS_TIMES=1 "$TESTS_DIR/run.sh" -j 3 "$FIXTURES/slow-first" 2>&1) || true
   assert_slow_first_order "$out"
 }

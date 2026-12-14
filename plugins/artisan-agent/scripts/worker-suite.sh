@@ -124,6 +124,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 . "$SCRIPT_DIR/lib/remote-suite-lib.sh"
 # shellcheck source=lib/floor-lib.sh
 . "$SCRIPT_DIR/lib/floor-lib.sh"
+. "$SCRIPT_DIR/lib/clock-lib.sh"
 # shellcheck source=lib/suite-mark-lib.sh
 . "$SCRIPT_DIR/lib/suite-mark-lib.sh"
 
@@ -211,15 +212,6 @@ missing_tool() {
   tail -10 "$1" | sed -nE 's/^.*[: ]([A-Za-z0-9._+@\/-]+): (command )?not found.*$/\1/p' | tail -1
 }
 
-# seconds_since start: the whole seconds since start (date +%s), never below 0.
-# The wall clock steps back (WSL2, about 2s), and checks.sh record refuses a
-# negative --seconds, which lost a green run's ledger entry (#879).
-seconds_since() {
-  local s=$(( $(date +%s) - $1 ))
-  [ "$s" -ge 0 ] || s=0
-  echo "$s"
-}
-
 # last_count word log: the number before the last "<n> <word>" in log.
 last_count() {
   grep -oE "[0-9]+ $1" "$2" 2>/dev/null | tail -1 | grep -oE '^[0-9]+' || true
@@ -294,7 +286,7 @@ cmd_run() {
     return 16
   else
     cmd=$RUN
-    started=$(date +%s)
+    started=$(clock_now)
     { read -r setup; read -r setup_secs; } < <(setup_settings)
     [ "$default_suite" = 0 ] || shadow_collect "$host"
     [ "$selected" = 1 ] || suite_mark
@@ -323,14 +315,14 @@ cmd_run() {
     entry=$(jq -nc '{ledger: null, ledger_why: "a floor run is not the recorded checks: no ledger entry"}')
   else
     entry=$("$SCRIPT_DIR/checks.sh" record --dir "$DIR" --in "$DIR" --commit "$sha" --command "$cmd" \
-      --exit-code "$rc" --log "$log" --host "$host" --seconds "$(seconds_since "$started")") \
+      --exit-code "$rc" --log "$log" --host "$host" --seconds "$(clock_since "$started")") \
       || entry=$(jq -nc '{ledger: null, ledger_why: "checks.sh record failed: no ledger entry"}')
   fi
-  [ "$rc" -ne 0 ] || [ "$selected" = 1 ] || ledger_each_joined "$sha" "$rc" "$log" "$host" "$(seconds_since "$started")"
+  [ "$rc" -ne 0 ] || [ "$selected" = 1 ] || ledger_each_joined "$sha" "$rc" "$log" "$host" "$(clock_since "$started")"
   jq -nc --argjson e "$entry" --argjson reused "$(entry_paths "$REUSED")" --arg h "$host" --arg s "$sha" --arg c "$cmd" --argjson p "$passed" \
     --argjson sel "$([ "$selected" = 1 ] && jq -nc --arg b "$SEL_BASE" --argjson f "$SEL_FILES" '{base: $b, files: $f}' || echo null)" \
     --arg np "$np" --arg nf "$nf" --arg sum "$summary" --arg l "$log" --argjson shadow "$SHADOW" \
-    --argjson secs "$(seconds_since "$started")" \
+    --argjson secs "$(clock_since "$started")" \
     '{where: $h, ran: true, commit: $s, command: $c, passed: $p,
       counts: {passed: (if $np == "" then null else ($np | tonumber) end),
                failed: (if $nf == "" then null else ($nf | tonumber) end)},
@@ -417,7 +409,7 @@ selected_skip() {
 timed_out() {
   echo "worker-suite.sh: full suite on $1 stopped after $5 seconds (--timeout-minutes) ($4)" >&2
   jq -nc --arg h "$1" --arg s "$2" --arg c "$3" --arg l "$4" --argjson n "$5" \
-    --argjson secs "$(seconds_since "$6")" --argjson reused "$(entry_paths "$REUSED")" \
+    --argjson secs "$(clock_since "$6")" --argjson reused "$(entry_paths "$REUSED")" \
     '{where: $h, ran: true, commit: $s, command: $c, passed: null, timed_out: true,
       counts: {passed: null, failed: null},
       why: "the clone, setup and suite did not finish within \($n) seconds (--timeout-minutes), so they were stopped: no verdict",
