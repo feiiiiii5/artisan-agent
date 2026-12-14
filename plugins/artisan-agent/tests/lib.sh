@@ -110,3 +110,19 @@ merge_gate_local "$CLAUDE_CONFIG_DIR/artisan-agent"
 # intervals (1s, 1s, 0.5s) most of a run test's time is spent asleep. Each
 # script's header documents its variable; the defaults are unchanged. They are
 # set above, from TEST_LIB_ARTISAN_VARS, with the usage file.
+
+# fake_clock: a `date` on PATH whose +%s is frozen at the time of this call,
+# until the file $FAKE_CLOCK_STEP_BACK runs: each run steps it back 2 s, as
+# WSL2's wall clock does now and then (#872). Other formats and `date` calls go
+# to the real one.
+fake_clock() {
+  local bin="$TEST_TMPDIR/clock-bin" real=
+  real=$(command -v date)
+  mkdir -p "$bin"
+  "$real" +%s >"$bin/now"
+  printf '#!/bin/sh\nif [ "$*" = +%%s ]; then exec cat "%s/now"; fi\nexec %s "$@"\n' "$bin" "$real" >"$bin/date"
+  printf '#!/bin/sh\necho $(( $(cat "%s/now") - 2 )) >"%s/now"\n' "$bin" "$bin" >"$bin/step-back"
+  chmod +x "$bin/date" "$bin/step-back"
+  export FAKE_CLOCK_STEP_BACK="$bin/step-back"
+  PATH="$bin:$PATH"
+}

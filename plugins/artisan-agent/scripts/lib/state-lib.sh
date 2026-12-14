@@ -302,11 +302,12 @@ state_write() {
   file=$(state_file "$run_dir")
   tmp=$(state_tmp "$run_dir")
   state_status_inputs "$run_dir"
+  state_status_prev_at "$run_dir"
   local prog='def __state_ok: type == "object" and .schema_version == $__state_v;
     if $__state_mode != "apply" or __state_ok then ('"$filter"'
       ) | if __state_ok
           then (try (. as $__st | ($__st_lock) as $lock | ($__st_runners) as $runners
-                 | ($__st_now) as $now | $__st | ('"$STATE_TITLE_JQ_DEFS$STATE_STATUS_JQ"'
+                 | ($__st_now) as $now | ($__st_prev_at) as $prev_at | $__st | ('"$STATE_TITLE_JQ_DEFS$STATE_STATUS_JQ"'
                  ) | tojson) catch "") + "\n" + __state_pp("")
           else "" | halt_error(98) end
     else "" | halt_error(97) end'
@@ -316,10 +317,12 @@ state_write() {
     IFS= read -r -d '' in <"$input" || true
     err=$(jq -r --argjson __state_v "$ARTISAN_STATE_SCHEMA_VERSION" --arg __state_mode "$mode" \
       --argjson __st_lock "$STATE_ST_LOCK" --argjson __st_runners "[$STATE_ST_RUNNERS]" --argjson __st_now "$(state_now)" \
+      --argjson __st_prev_at "$STATE_ST_PREV_AT" \
       "$@" "$STATE_JQ_DEFS$STATE_PP_JQ$prog" 2>&1 >"$tmp" <<<"$in") || rc=$?
   else
     err=$(jq -r --argjson __state_v "$ARTISAN_STATE_SCHEMA_VERSION" --arg __state_mode "$mode" \
       --argjson __st_lock "$STATE_ST_LOCK" --argjson __st_runners "[$STATE_ST_RUNNERS]" --argjson __st_now "$(state_now)" \
+      --argjson __st_prev_at "$STATE_ST_PREV_AT" \
       "$@" "$STATE_JQ_DEFS$STATE_PP_JQ$prog" "$input" 2>&1 >"$tmp") || rc=$?
   fi
   # The output: the status line (empty when it can't be made), then the
@@ -446,6 +449,33 @@ state_fields() {
 state_usage() {
   sed -n '2,/^$/p' "$1" | sed 's/^# \{0,1\}//' >&2
   exit 2
+}
+
+# state_decision_record choice [options]: sets DECISION_RECORD to the decision
+# record (references/decision-record.md) of state.sh decide's arguments. The
+# caller defines usage.
+state_decision_record() {
+  local choice="$1"
+  shift
+  DECISION_RECORD=$(jq -n --arg c "$choice" '{choice: $c, by: "Artisan"}')
+  while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] || usage
+    case "$1:$2" in
+      --by:?*) DECISION_RECORD=$(jq -c --arg v "$2" '.by = $v' <<<"$DECISION_RECORD") ;;
+      --job:?*) DECISION_RECORD=$(jq -c --arg v "$2" '.job = ($v | tonumber? // $v)' <<<"$DECISION_RECORD") ;;
+      --why:?*) DECISION_RECORD=$(jq -c --arg v "$2" '.why = $v' <<<"$DECISION_RECORD") ;;
+      --level:team | --level:product | --level:individual) DECISION_RECORD=$(jq -c --arg v "$2" '.guardrail_level = $v' <<<"$DECISION_RECORD") ;;
+      --reach:ticket | --reach:area | --reach:everywhere) DECISION_RECORD=$(jq -c --arg v "$2" '.reach = $v' <<<"$DECISION_RECORD") ;;
+      --area:?*) DECISION_RECORD=$(jq -c --arg v "$2" '.area = $v' <<<"$DECISION_RECORD") ;;
+      --confidence:firm | --confidence:provisional) DECISION_RECORD=$(jq -c --arg v "$2" '.confidence = $v' <<<"$DECISION_RECORD") ;;
+      --redirect:self | --redirect:notes) DECISION_RECORD=$(jq -c --arg v "$2" '.redirect = $v' <<<"$DECISION_RECORD") ;;
+      --note:?*) DECISION_RECORD=$(jq -c --arg v "$2" '.note = $v' <<<"$DECISION_RECORD") ;;
+      *) usage ;;
+    esac
+    shift 2
+  done
+  [ "$(jq -r '.reach // ""' <<<"$DECISION_RECORD")" != area ] || [ "$(jq -r '.area // ""' <<<"$DECISION_RECORD")" != "" ] \
+    || state_die 2 "${0##*/}: a reach of area needs --area NAME"
 }
 
 # jq definitions shared by every writer, so a ticket's shape and the merge
@@ -699,11 +729,115 @@ STATE_JQ_DEFS='
       .requeues = ((.requeues // []) + [{attempt: .attempts, reason: $cause, at: $at}])
       | .pid = null | .status = "queued")
     | event({event: "requeued", ticket: $t, attempt: .tickets[$t].attempts, reason: $cause}; $at);
+  # The exception gate open or deferred on decision id, or null.
+  def decision_gate($id):
+    [(.exception_gates // [])[] | select(.decision == $id and (.status == "open" or .status == "deferred"))] | first;
+  # An exception decision about a ticket: guardrail-base asks about main.
+  def ticket_exception: .kind == "exception" and .reason != "guardrail-base" and .ticket != null;
+  # Whether retry on decision $dec queues its ticket again: blocked by it, or
+  # waiting at its exception gate.
+  def requeues_ticket($dec):
+    ($dec | ticket_exception) and (.tickets[$dec.ticket].status == "blocked" or decision_gate($dec.id) != null);
+  # Whether an answer to decision $dec queues its ticket again with the ruling
+  # (#976): a design question its ticket is still blocked on. A ticket with an
+  # exception decision waiting is that decision to answer, not this one.
+  def takes_ruling($dec):
+    $dec.kind == "design" and .tickets[$dec.ticket].status == "blocked"
+    and ([.decisions[] | select(.ticket == $dec.ticket and .status == "waiting" and ticket_exception)] == []);
+  # A ticket waiting on a filed question as well (questions.sh) stays blocked
+  # until that is answered; the ruling is kept for its next brief.
+  def waits_on_question($t): .tickets[$t].blocked_reason // "" | startswith("waiting on the answer to #");
+  # A retry needs its note, except at an unmeetable gate, as on gate-action.sh.
+  def retry_needs_note($dec):
+    $dec.kind == "base-red" or (requeues_ticket($dec) and $dec.reason != "unmeetable");
+  # The checks lever.sh decide makes on a ruling $d for decision $id, when it
+  # is written and again when a sweep applies it: {code, why} (6 refused, 2 a
+  # wrong choice), or nothing when the ruling can be applied.
+  def decide_refusal($id; $d):
+    . as $s
+    | ([.decisions[] | select(.id == $id)] | first) as $dec
+    | if $dec == null or $dec.status != "waiting" then
+        {code: 6, why: "decision \($id) is not waiting (\($dec.status // "no such decision"))"}
+      else
+        ({"review-gate": "gate-action.sh", "risk-gate": "gate-action.sh", "end-gate": "end-gate.sh",
+          usage: "budget.sh", overrun: "budget.sh", ci: "wave.sh unpark-ci",
+          question: "the Decision chat", "defer-question": "the Decision chat"}[$dec.kind // ""]) as $other
+        | (if $dec.reason == "guardrail-base" then ["merge", "keep-base", "halt"]
+           else {"orchestrator-exit": ["resume", "retry", "halt"], "end-gate-setup": ["retry", "bypass"],
+                 "base-red": ["retry"], exception: ["retry"]}[$dec.kind // ""] end) as $choices
+        | if $other != null then
+            {code: 6, why: "decision \($id) is a \($dec.kind) decision, answered with \($other)"}
+          elif $choices != null and ($choices | index($d.choice)) == null then
+            {code: 2, why: "\($d.choice) is not a choice for decision \($id): \($choices | join(" or "))\(if $dec | ticket_exception then " (answer the others on its exception gate, gate-action.sh)" else "" end)"}
+          elif ($dec | ticket_exception) and ($s | requeues_ticket($dec) | not) then
+            {code: 6, why: "#\($dec.ticket) is \($s.tickets[$dec.ticket].status // "not in the run"), not blocked: there is nothing to retry"}
+          elif $d.choice == "retry" and ($s | retry_needs_note($dec)) and ($d.note // "") == "" then
+            {code: 2, why: "retrying decision \($id) needs --note TEXT, the steering note for the new worker"}
+          else empty end
+      end;
+  # Waiting decision id answered with ruling $d, and what the ruling does:
+  # retry on a base-red park (#457) sends its tickets, still returned, back to
+  # queued with the note, like steering (no attempt used), and clears the park;
+  # retry on the exception decision of a ticket (#920) does what gate-action.sh
+  # retry does: queued for a fresh worker with the note and one more attempt, and
+  # its exception gate, if it has one, decided; sweep.sh closes the gate issue.
+  # Any answer to a design question (#976) queues its ticket with the ruling as
+  # steering, no attempt used.
+  def apply_decision($id; $d; $at):
+    . as $s0
+    | ([.decisions[] | select(.id == $id and .status == "waiting")] | first) as $dec
+    | if $dec == null then . else
+        decide($id; $d; $at)
+        | event({event: "decided", decision: $id, kind: $dec.kind, choice: $d.choice, by: $d.by}; $at)
+        | if $s0 | takes_ruling($dec) then
+            steered($dec.ticket;
+              "Your design question was: \($dec.question) The ruling: \($d.choice)"
+              + (if ($d.note // "") == "" then "" else ". \($d.note)" end)
+              + (if $dec.recommendation then " (The recommendation had been: \($dec.recommendation))" else "" end);
+              $at)
+            | if $s0 | waits_on_question($dec.ticket) then .tickets[$dec.ticket].status = "blocked"
+              else del(.tickets[$dec.ticket].blocked_reason) end
+          elif $d.choice != "retry" then .
+          elif $dec.kind == "base-red" and $s0.base_park != null then
+            reduce ($s0.base_park | (.tickets // [.ticket])[] | select(. as $t | $s0.tickets[$t].status == "returned")) as $t (.;
+              steered($t; $d.note; $at))
+            | .base_park = null
+          elif ($s0 | requeues_ticket($dec)) and (($d.note // "") != "" or ($s0 | retry_needs_note($dec) | not)) then
+            ($s0 | decision_gate($id)) as $gate
+            | (if $dec.reason == "unmeetable" then
+                 "The Artisan judges these criteria meetable, though the last worker said no worker could meet them: \($s0.tickets[$dec.ticket].unmeetable.criteria // [] | map(.criterion) | join("; ")). Meet them; do not list them as unmeetable again."
+                 + (if ($d.note // "") == "" then "" else " \($d.note)" end)
+               else $d.note end) as $note
+            | .tickets[$dec.ticket] |= (.status = "queued" | .pid = null | del(.blocked_reason)
+                | .extra_attempts = ((.extra_attempts // 0) + 1)
+                | .notes = ((.notes // []) + [{note: $note, issue: $gate.issue, by: $d.by, at: $at}])
+                | if .unmeetable then .unmeetable.status = "answered" else . end
+                | if .environment then .environment.status = "answered" else . end)
+            | if $gate == null then .
+              else
+                {by: $d.by, at: $at, notes: $note} as $r
+                | .exception_gates |= map(if .id == $gate.id then
+                    .status = "decided" | .outcome = ($r + {close_pending: true})
+                    | .answered = ((.answered // []) + [$r + {action: "retry"}])
+                  else . end)
+                | event({event: "gate-decided", gate: $gate.id, issue: $gate.issue, kind: "exception",
+                         choice: "retry", by: $d.by}; $at)
+              end
+          else . end
+      end;
   # Work added to a running run (#76): the ticket joins the scope with its
   # estimate, and the run budget grows by the estimate plus the overrun
   # allowance. $r is the approved request: ticket, model, estimate_usd, title?,
   # minutes?, expected_files?, escalation?, priority?, urgent?, by?. Idempotent.
   def r2: (. * 100 | round) / 100;
+  # A change to a running plan (#700): the gates, or one field of ticket $t.
+  # $ev says who asked and who wrote.
+  def set_plan($t; $f; $new; $ev; $at):
+    (if $t == "" then [$f] else ["tickets", $t, $f] end) as $path
+    | (.plan | getpath($path)) as $old
+    | .plan |= setpath($path; $new)
+    | event({event: "plan-set", field: $f} + (if $t == "" then {} else {ticket: $t} end)
+            + {old: $old, new: $new} + $ev; $at);
   def scope_add($r; $at):
     ($r.ticket | tostring) as $t
     | if (.plan.scope | map(tostring) | index($t)) != null then .
@@ -815,6 +949,52 @@ STATE_JQ_DEFS='
 #     (closed on the tracker or out of the run) and total
 STATE_JQ_DEFS="$STATE_JQ_DEFS"'
   def urgent_queued: [.tickets | to_entries[] | select(.value.urgent == true and .value.status == "queued") | .key];
+  # The pause on the run (lever.sh pause), or null: a request in levers/ the
+  # sweep has not applied yet ($requests) is newer than the state.
+  def pause_now($requests):
+    . as $s
+    | ([$requests[] | select(.kind == "pause" or .kind == "resume")
+        | select(.id as $id | any($s.events[]?; .request == $id) | not)] | last) as $req
+    | if $req == null then $s.paused
+      elif $req.kind == "pause" then {why: $req.why, by: $req.by, since: $req.at} else null end;
+  def pause_line($p):
+    "paused: " + (if ($p.why // "") == "" then "no reason given" else $p.why end) + ", since \($p.since | todate)";
+  # The open fast-track (lever.sh fast-track, #911), or null: as for a pause,
+  # a request the sweep has not applied yet counts.
+  def fast_track_now($requests):
+    . as $s
+    | reduce ($requests[] | select(.kind == "fast-track" or .kind == "fast-track-done")
+        | select(.id as $id | any($s.events[]?; .request == $id) | not)) as $q
+      ($s.fast_track; if $q.kind == "fast-track" then {ticket: $q.ticket} else null end)
+    | if . == null or .done_at != null then null else . end;
+  # Its step and what it waits on, read from the ticket and its urgent gate.
+  def fast_track_line($f):
+    $f.ticket as $t | (.tickets[$t] // {}) as $k | (.urgent_gates[$t] // {}) as $g
+    | (if $k.status == "in_flight" then ["build", "its worker"]
+       elif $k.status == "blocked" then ["blocked", "the Artisan, on its exception decision"]
+       elif $k.status == "merged" then ["relaunch", "lever.sh fast-track-finish"]
+       elif $k.status != "returned" then ["dispatch", "the orchestrator or wave.sh dispatch, on the urgent slot"]
+       elif $k.evidence.verdict != "pass" then ["verify", "the verifier"]
+       elif $g.status == null then ["end gate", "end-gate.sh urgent-open"]
+       elif $g.status == "open" then ["end gate", "approval by the Artisan (end-gate.sh urgent-approve)"]
+       elif $g.pr == null then ["PR", "end-gate.sh urgent-cut"]
+       elif $g.merged_at == null then ["merge", "checks, merge and release of the PR (lever.sh fast-track-finish)"]
+       else ["sync", "main joining the integration branch (lever.sh fast-track-finish)"] end) as [$step, $on]
+    | "fast-track: #\($t) at \($step); waits on \($on)";
+  # A paused run with nothing left to finish: no worker in flight, no merge
+  # gate, no returned ticket still to verify or merge (a verified one the run
+  # cannot merge now does not count: an urgent one ships through its own end
+  # gate, and a red base parks merging but for its rework) and no urgent ticket
+  # to dispatch.
+  def pause_drained:
+    . as $s
+    | .merge_gate == null and .merge_batch == null
+    and ([.tickets[] | select(.urgent == true and .status == "queued" and .held == null)] | length) == 0
+    and ([.tickets[] | select(.status == "in_flight"
+                              )] | length) == 0
+    and ([.tickets | to_entries[] | .key as $t | .value | select(.status == "returned")
+          | select((verified_pass and (.urgent == true
+              or ($s.base_park != null and (($s.base_park.miss.rework // "") | tostring) != $t))) | not)] | length) == 0;
   def run_all_done:
     . as $s | out_of_run as $o
     | [.plan.scope[] as $t
@@ -868,6 +1048,8 @@ STATE_JQ_DEFS="$STATE_JQ_DEFS"'
       elif any(.decisions[]; .kind == "orchestrator-exit" and .status == "waiting") then {next: "decide", why: "orchestrator-exit"}
       elif .ci_park != null then {next: "parked", why: "ci"}
       elif .usage_park != null then {next: "parked", why: "usage"}
+      # lever.sh pause: what is in flight finishes first, then the run waits.
+      elif .paused != null and pause_drained and (run_all_done | not) then {next: "parked", why: "paused"}
       elif $rec and $p.reviews == null then {probe: "reviews"}
       elif $rec and $p.reviews then {next: "parked", why: "reviews"}
       # A red base pauses merging only: parked once nothing else can run.
@@ -914,6 +1096,13 @@ STATE_TITLE_JQ_DEFS='
       elif (.plan.spec.title // "") != "" then {title: .plan.spec.title, more: ""}
       else {title: "run \(.run_id)", more: ""} end;
 '
+
+# The lever requests of the run (lever.sh hold, release, set, files, pause,
+# resume), oldest first, as a JSON list.
+state_lever_requests() { # run-dir
+  local f=
+  for f in "$1"/levers/req-*.json; do [ ! -f "$f" ] || cat "$f"; done | jq -sc .
+}
 
 # The run status file (#192): status.json beside the state file, one line of
 # JSON for a display (the Agent Cockpit) to read without a session. Its shape
@@ -964,7 +1153,7 @@ STATE_STATUS_JQ='
   | {v: 1, run: .run_id, repo: .repo, plan: ($t.title + $t.more), wave: $w, waves: $ws,
      counts: $c, cost_usd: ($cost | r2), budget_usd: $budget,
      next: $n.next, waiting_on_artisan: ([.decisions[] | select(.status == "waiting")] | length),
-     last_event: ($e.event // null), last_event_at: ($e.at // $now),
+     last_event: ($e.event // null), last_event_at: ([$e.at // $now, $prev_at] | max),
      owner: {chat_pid: (if $in_wave then ($o.chat_pid // null) else $lock end),
              chat_session: (.chat_session // null), lock_pid: $lock},
      text: ($head + $counts + $tail)}
@@ -990,7 +1179,9 @@ state_status_write() {
   file=$(state_file "$run_dir")
   [ -f "$file" ] || return 0
   state_status_inputs "$@"
+  state_status_prev_at "$run_dir"
   new=$(jq -c --argjson lock "$STATE_ST_LOCK" --argjson runners "[$STATE_ST_RUNNERS]" --argjson now "$(state_now)" \
+    --argjson prev_at "$STATE_ST_PREV_AT" \
     "$STATE_JQ_DEFS$STATE_TITLE_JQ_DEFS$STATE_STATUS_JQ" "$file" 2>/dev/null) || return 0
   state_status_put "$run_dir" "$new"$'\n'
 }
@@ -1017,6 +1208,20 @@ state_status_inputs() {
   state_is_uint "$holder" || holder=null
   STATE_ST_LOCK=$holder
   STATE_ST_RUNNERS=${runners#,}
+}
+
+# state_status_prev_at run_dir: STATE_ST_PREV_AT, the last_event_at status.json
+# holds now (0 without one). The next write never goes below it, so a wall clock
+# stepping back never shows a reader an earlier time (#872). Read by the shell,
+# no process.
+STATE_ST_PREV_AT=0
+state_status_prev_at() {
+  local old="" re='"last_event_at":([0-9]+)'
+  STATE_ST_PREV_AT=0
+  [ -f "$(state_status_path "$1")" ] || return 0
+  IFS= read -r -d '' old <"$(state_status_path "$1")" || true
+  [[ $old =~ $re ]] && STATE_ST_PREV_AT=${BASH_REMATCH[1]}
+  return 0
 }
 
 # state_status_put run_dir content: status.json gets content, unless it

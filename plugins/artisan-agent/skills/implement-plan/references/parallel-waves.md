@@ -12,6 +12,8 @@ A wave is as wide as the **smallest** of:
 | The ready tickets | the frontier the reconciler computed: queued, open, every blocker merged into the integration branch |
 | The tickets whose expected file sets don't overlap | `plan.tickets.<t>.expected_files` |
 
+Files that hold one entry per line (config `one_entry_per_line_files`, by default `scripts/README.md` and `references/state-file.md`) don't by themselves make two tickets overlap. A ticket the Artisan holds (`lever.sh hold`) is never picked.
+
 `wave-width.sh pick <run folder>` applies all three to the frontier, in ticket order, and prints the tickets to dispatch now; each one it holds back gets a line on stderr (`held #14: overlaps #12: both expect src/export/`). Dispatch exactly what it prints.
 
 **Expected files.** The plan step writes, per ticket, the paths it expects the ticket to touch, from the repo root: `"expected_files": ["src/export/", "tests/test_export.py"]`. A path ending in `/` covers everything under it. Two tickets overlap when a path of one equals, or lies under a directory of, the other's. A ticket with no `expected_files` is taken to overlap everything and runs alone in its wave: an undeclared ticket may touch anything, and parallelism that costs merge rework isn't worth having.
@@ -37,6 +39,7 @@ Several tickets that passed verification together merge as one merge batch. Nami
 | 19 | parked on CI: CI gave no verdict | merge and dispatch nothing new until the Artisan clears it (`wave.sh unpark-ci`); the orchestrator finishes what is in flight and exits once `wave.sh park-idle` says idle (#823) |
 | 19, "the base is red" | the red gate's tests fail on the base too (#195): nobody is charged | merge nothing until the Artisan fixes the base and clears it (`wave.sh unpark-base`); dispatch carries on. A miss (#844, "a miss" in the line): merge its rework, whose merge clears the park |
 | 20 | the merge gate is still running (it runs detached; `merge` waits at most a minute) | `wait-any.sh --timeout 570` (one turn), then `wave.sh merge` again once it names the gate's `results/merge-…` or times out: it finishes the same gate, never a second one |
+| 25 | dispatch: the run is paused (`lever.sh pause`) | dispatch nothing but urgent tickets; finish what is in flight and exit once `wave.sh park-idle` says idle (#909) |
 
 ## A conflict: one try, then the Artisan
 
@@ -53,7 +56,7 @@ On exit 11 the merge is stopped halfway in the integration worktree, conflicts i
 
 ## Two attempts
 
-Each ticket gets at most `plan.attempts_per_ticket` attempts (2). An attempt fails when the worker reports `failed`, exits without a result, passes its deadline, vanishes, ends without completing (no completion line, a cap hit), or its verifier finds a criterion unmet; the sweep, `verify.sh` or `wave.sh merge` counts it. A verifier that itself fails (crashes, writes no verdict) uses up no attempt: it is started once more, then the ticket is blocked.
+Each ticket gets at most `plan.attempts_per_ticket` attempts (2). An attempt fails when the worker reports `failed`, exits without a result, passes its deadline, vanishes, ends without completing (no completion line, a cap hit), or its verifier finds a criterion unmet; the sweep, `verify.sh` or `wave.sh merge` counts it. A verifier that itself fails (crashes, writes no verdict) uses up no attempt: it is started once more, then the ticket is blocked. A worker's Stop hook refuses, at most 5 times, to let it end without its result file (`worker-stop-hook.sh`, #902).
 
 - **First failure:** the ticket goes back to `queued`. Dispatch it again in the same wave with `wave.sh dispatch`. That is a **fresh worker**: a new session in a new worktree on the same branch, so the first attempt's commits are there to build on, and its prompt carries the failure evidence (`prompts/<t>.<n>.failure.md`): why the attempt counted as failed, how it ended, what its evidence record said (unmet criteria, what it was unsure of, its notes), what the verifier found unmet, if it got that far, its commits, and the end of its last reply and its stderr. Exit 8 means the failed session is still ending: wait and dispatch again.
 - **A vanished worker's commits** (#833): when the last attempt vanished (`failed vanished`, charged or requeued after a host restart) and left commits on the branch, the fresh worker's brief says the branch holds its work and to verify it first: run the floor, check the branch against the ticket, and build only what is missing. A steered attempt, or one that left a result file, is retried as before.

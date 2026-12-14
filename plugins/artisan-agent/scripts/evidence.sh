@@ -84,6 +84,7 @@ cmd_comment() {
       (if $e.note then "- **Note:** \($e.note | cell)" else empty end),
       (if (($e.process_failures // []) | length) > 0 then "- **Process:** failed: \(($e.process_failures | join("; ")) | cell)" else empty end),
       (if $e.integration.note then "- **Integration:** \($e.integration.note | cell)" else empty end),
+      (if $e.risk then "- **Change risk:** \(if $e.risk.risk then "\($e.risk.risk): " else "" end)\($e.risk.reason // "-" | cell)" else empty end),
       "- **Diff:** \(if ($e.diff.summary // "") == "" then "no changes" else $e.diff.summary end)",
       "- **Cost:** \($e.cost.total_usd | usd) (worker \($e.cost.worker_usd | usd), verifier \($e.cost.verifier_usd | usd)) against an estimate of \($e.cost.estimate_usd | usd)",
       "",

@@ -23,7 +23,7 @@
 # Two requests are read from files the chat leaves while a wave holds the
 # lock (scripts/lever.sh): an attempt the Artisan stopped
 # (steering/<ticket>.<attempt>.json) is steering, not a failed attempt, and
-# work they approved (levers/*.json) joins the run.
+# work they approved and their rulings (levers/*.json) join the run.
 # A failed attempt sends the ticket back to queued, or, once it has used the
 # run's attempts per ticket, to blocked with an exception decision queued for
 # the Artisan. New lines in results/findings/<ticket>.jsonl join the findings
@@ -72,6 +72,8 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/state-lib.sh
 . "$SCRIPT_DIR/lib/state-lib.sh"
+# shellcheck source=lib/config-lib.sh
+. "$SCRIPT_DIR/lib/config-lib.sh"   # run_override (lever.sh set)
 # shellcheck source=lib/stream-lib.sh
 . "$SCRIPT_DIR/lib/stream-lib.sh"
 state_require_jq
@@ -206,6 +208,41 @@ lost_with_orchestrator() {
   case "$cls" in "failed vanished"*|"failed crashed"*) return 0 ;; *) return 1 ;; esac
 }
 
+# A request of lever.sh hold, release, set, files (#912), pause or resume (#909). A refused one
+# changes nothing and is logged; either way its event names the request.
+LEVER_JQ='
+  def lever_apply($q; $writer; $now):
+    . as $s
+    | ({by: $q.by, request: $q.id} + (if ($q.why // "") == "" then {} else {why: $q.why} end)) as $ev
+    | def refused($why): $s | event({event: "lever-refused", lever: $q.kind, why: $why, request: $q.id}
+        + (if $q.ticket then {ticket: $q.ticket} else {} end); $now);
+      if $q.kind == "set" then
+        try (.plan |= run_override($q.key; $q.value | parse_value)
+             | event({event: "override-set", key: $q.key, value: $q.value} + $ev; $now))
+        catch refused(.)
+      # lever.sh fast-track (#911): the run remembers it until it has resumed.
+      elif $q.kind == "fast-track" then
+        .fast_track = {ticket: $q.ticket, at: $now, by: $q.by, keep_paused: $q.keep_paused}
+        | event({event: "fast-track", ticket: $q.ticket} + $ev; $now)
+      elif $q.kind == "fast-track-done" then
+        .fast_track.done_at = $now | event({event: "fast-track-done", ticket: $q.ticket} + $ev; $now)
+      elif $q.kind == "pause" then
+        .paused = {why: ($q.why // ""), by: $q.by, since: (.paused.since // $q.at)}
+        | event({event: "paused"} + $ev; $now)
+      elif $q.kind == "resume" then
+        if .paused == null then refused("the run is not paused")
+        else .paused = null | event({event: "resumed"} + $ev; $now) end
+      elif .tickets[$q.ticket] == null or (.plan.scope | map(tostring) | index($q.ticket)) == null then
+        refused("#\($q.ticket): it is not in the approved scope")
+      elif $q.kind == "hold" then
+        .tickets[$q.ticket].held = {why: ($q.why // ""), by: $q.by, at: $now}
+        | event({event: "held", ticket: $q.ticket} + $ev; $now)
+      elif $q.kind == "release" then
+        del(.tickets[$q.ticket].held) | event({event: "released", ticket: $q.ticket} + $ev; $now)
+      else set_plan($q.ticket; "expected_files"; $q.files; $ev + {writer: $writer}; $now)
+      end;
+'
+
 sweep() {
   local file= tmp= now= tickets= t= status= pid= attempt= deadline= result= exit_record= session_cost=
   file=$(state_file "$RUN_DIR")
@@ -223,8 +260,41 @@ sweep() {
   # Work the Artisan approved while a wave held the lock (lever.sh add and
   # urgent leave a request in levers/): it joins the run now.
   local req=
-  for req in "$RUN_DIR"/levers/*.json; do
+  # The req- files (hold, release, set, files, pause, resume) come last, after the tickets
+  # they may name have joined.
+  for req in "$RUN_DIR"/levers/[!r]*.json "$RUN_DIR"/levers/req-*.json; do
     [ -f "$req" ] || continue
+    case "${req##*/}" in
+      req-*)
+        # Applied once: its event carries the request's id.
+        ! jq -e --slurpfile r "$req" 'any(.events[]; .request == $r[0].id)' "$tmp" >/dev/null || continue
+        step "$STATE_JQ_DEFS$CONFIG_JQ_DEFS$LEVER_JQ"'lever_apply($r[0]; $writer; $now)' \
+          --slurpfile r "$req" --argjson now "$now" --argjson writer "$(state_writer_pid)"
+        jq -r --slurpfile r "$req" '.events[] | select(.request == $r[0].id)
+          | "lever \($r[0].kind)\(if .ticket then " #\(.ticket)" else "" end): "
+            + (if .event == "lever-refused" then "refused: \(.why)" else "applied" end)' "$tmp"
+        continue ;;
+      # A ruling (lever.sh decide), with the checks it was written under; one
+      # that no longer passes them is said once (lever-refused).
+      decide-*)
+        # Said for the orchestrator, which dispatches the ticket it queues.
+        jq -r --slurpfile r "$req" "$STATE_JQ_DEFS"'
+          $r[0] as $q | if [decide_refusal($q.decision; $q.record)] != [] then empty
+          else ([.decisions[] | select(.id == $q.decision)] | first) as $dec
+          | "decision \($q.decision) answered by \($q.record.by): \($q.record.choice)"
+            + (if (takes_ruling($dec) and (waits_on_question($dec.ticket) | not)) or ($q.record.choice == "retry" and requeues_ticket($dec)) then "; #\($dec.ticket) is queued, dispatch it again" else "" end) end' "$tmp"
+        step "$STATE_JQ_DEFS"'
+        $r[0] as $q
+        | [decide_refusal($q.decision; $q.record)] as $no
+        | if $no == [] then apply_decision($q.decision; $q.record; $now)
+          elif any(.decisions[]; .id == $q.decision and .status == "decided" and .choice == $q.record.choice
+                   and .by == $q.record.by) then .
+          elif any(.events[]; .event == "lever-refused" and .decision == $q.decision and .written_at == $q.at) then .
+          else event({event: "lever-refused", decision: $q.decision, choice: $q.record.choice,
+                      why: $no[0].why, written_at: $q.at}; $now) end' \
+        --slurpfile r "$req" --argjson now "$now"
+        continue ;;
+    esac
     step "$STATE_JQ_DEFS"'scope_add($r[0]; $now)' --slurpfile r "$req" --argjson now "$now"
   done
 
@@ -329,9 +399,13 @@ sweep() {
         step "$STATE_JQ_DEFS"'steered($t; $note; $now)' --arg t "$t" --argjson now "$now" \
           --arg note "$(jq -r '.note // ""' "$RUN_DIR/steering/$t.$attempt.json")"
       else
+        # A worker its Stop hook gave up on says so (#902).
+        local why="exited without a result" refused=""
+        refused=$(cat "$RUN_DIR/workers/$t.$attempt/stop-hook.gave-up" 2>/dev/null) || refused=""
+        [ -z "$refused" ] || why="$why; its stop hook worker-stop-hook.sh refused $refused stops, then let it end"
         case "$("$SCRIPT_DIR/classify-worker.sh" "$RUN_DIR" "$t" "$attempt" 2>/dev/null || true)" in
-          not-completed*) step "$FAIL_NC_FILTER" --arg t "$t" --arg reason "exited without a result" --argjson now "$now" ;;
-          *) step "$FAIL_FILTER" --arg t "$t" --arg reason "exited without a result" --argjson now "$now" ;;
+          not-completed*) step "$FAIL_NC_FILTER" --arg t "$t" --arg reason "$why" --argjson now "$now" ;;
+          *) step "$FAIL_FILTER" --arg t "$t" --arg reason "$why" --argjson now "$now" ;;
         esac
       fi
     elif [ -n "$deadline" ] && [ "$now" -gt "$deadline" ]; then
@@ -417,6 +491,27 @@ sweep() {
 
   state_finish "$RUN_DIR" "$tmp" '.costs.workers_usd = ([.tickets[].cost_usd // 0] | add // 0)
         | .costs.total_usd = (.costs.workers_usd + .costs.orchestrator_usd)'
+}
+
+# close_answered_gates: the tracker side of a retry ruled on a decision that
+# had an exception gate (#920): comment and close its issue. One that fails is
+# said on stderr and tried again at the next sweep.
+close_answered_gates() {
+  local file="" repo="" issue="" body=""
+  file=$(state_file "$RUN_DIR")
+  grep -q '"close_pending": *true' "$file" || return 0
+  repo=$(jq -r .repo "$file")
+  for issue in $(jq -r '(.exception_gates // [])[] | select(.outcome.close_pending == true) | .issue' "$file"); do
+    body=$(jq -r --argjson i "$issue" '.exception_gates[] | select(.issue == $i)
+      | "Retry with notes, by \(.outcome.by): #\(.ticket) goes to a fresh worker with one more attempt.\n> \(.outcome.notes)"' "$file")
+    if printf '%s\n' "$body" | gh issue comment "$issue" -R "$repo" --body-file - >/dev/null \
+      && gh issue close "$issue" -R "$repo" >/dev/null; then
+      state_with_lock "$RUN_DIR" state_apply "$RUN_DIR" \
+        '.exception_gates |= map(if .issue == $i then del(.outcome.close_pending) else . end)' --argjson i "$issue"
+    else
+      echo "sweep.sh: could not close exception gate #$issue; tried again at the next sweep" >&2
+    fi
+  done
 }
 
 # A failed attempt taken back by the repair: its failure entries move to
@@ -574,6 +669,7 @@ state_with_lock "$RUN_DIR" sweep
 "$SCRIPT_DIR/tracker.sh" board-retry --run-dir "$RUN_DIR" >&2 || echo "sweep.sh: the board retry failed; the next sweep tries again" >&2
 # Pushed ticket branches whose tickets are done, and deletes that failed (#211).
 "$SCRIPT_DIR/pushed.sh" prune "$RUN_DIR" >&2 || echo "sweep.sh: pruning the pushed branches failed; the next sweep tries again" >&2
+close_answered_gates
 # Open decisions verifiers named (#230): filed split, once.
 file_verifier_open_decisions
 if [ "$GUARD" -eq 1 ]; then

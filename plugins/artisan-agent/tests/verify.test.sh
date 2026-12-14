@@ -1053,6 +1053,7 @@ test_v_a_verifier_stopped_at_its_deadline_after_judging_a_criterion_unmet_fails_
   assert_eq 6 "$JUDGE_STATUS"
   assert_contains "$JUDGE_OUT" "It says hi"
   assert_eq 1 "$(state_get '.tickets["1"].failures | length')"
+  assert_eq true "$(state_get '.tickets["1"].verifications[0].stopped_at_deadline')"
   # The checks it never ran are recorded ones, and the evidence says so.
   assert_contains "$(state_get '.tickets["1"].evidence.checks.fallback')" "stopped at its deadline"
 }
@@ -1075,9 +1076,22 @@ test_v_a_stopped_verifiers_unmet_built_screenshot_criterion_is_not_a_judgment() 
 
 test_v_checks_run_records_how_long_each_check_took() {
   local s="$TEST_TMPDIR/vd.md" out=
-  vd_standards "$s" "sleep 2"
-  out=$("$SCRIPTS/checks.sh" run --file "$s" --in "$TEST_TMPDIR")
-  [ "$(jq -r '.results[0].seconds' <<<"$out")" -ge 1 ] || fail "no seconds recorded: $out"
+  # A fake clock: the check itself moves the monotonic reading on 2 s while
+  # the wall clock steps back 2 s, so nothing sleeps or depends on load (#872).
+  echo "100.00 0.00" >"$TEST_TMPDIR/uptime"
+  fake_clock
+  vd_standards "$s" "echo '102.00 0.00' >uptime && \"\$FAKE_CLOCK_STEP_BACK\""
+  out=$(ARTISAN_UPTIME_FILE="$TEST_TMPDIR/uptime" "$SCRIPTS/checks.sh" run --file "$s" --in "$TEST_TMPDIR")
+  assert_eq 2 "$(jq -r '.results[0].seconds' <<<"$out")" "the check's seconds: $out"
+}
+
+# Without /proc/uptime the wall clock is all there is: a step back reads as 0.
+test_v_checks_run_never_records_negative_seconds() {
+  local s="$TEST_TMPDIR/vd.md" out=
+  fake_clock
+  vd_standards "$s" "\"\$FAKE_CLOCK_STEP_BACK\""
+  out=$(ARTISAN_UPTIME_FILE="$TEST_TMPDIR/no-uptime" "$SCRIPTS/checks.sh" run --file "$s" --in "$TEST_TMPDIR")
+  assert_eq 0 "$(jq -r '.results[0].seconds' <<<"$out")" "$out"
 }
 
 # #269: the verifier compares the integration commit the worker last merged
@@ -1358,6 +1372,18 @@ test_v_the_verifier_judges_the_change_risk_runs_its_extra_tests_and_records_them
 [--max-budget-usd]
 [0.25]"
   assert_eq 0.03 "$(state_get '.tickets["1"].attempt_costs["verify.1.risk"]')" "the judgment's cost is the verifier's"
+}
+
+test_v_a_judgment_that_hits_its_budget_shows_in_the_evidence_report() { # #889
+  setup_wave
+  risk_project '{"risk": "low", "reason": "never read", "tests": []}'
+  printf '#!/bin/sh\ncat >/dev/null\necho '"'"'{"type": "result", "subtype": "error_max_budget_usd", "is_error": true, "total_cost_usd": 0.26}'"'"'\nexit 1\n' \
+    >"$TEST_TMPDIR/judge-bin/claude"
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq 'medium|budget' "$(state_get '.tickets["1"].evidence.risk | [.risk, .reason] | join("|")')"
+  assert_contains "$("$SCRIPTS/evidence.sh" comment "$RUN_DIR" 1)" "- **Change risk:** medium: budget"
 }
 
 test_v_a_red_extra_test_fails_every_criterion() {

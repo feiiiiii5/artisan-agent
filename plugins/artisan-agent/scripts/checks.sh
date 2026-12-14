@@ -100,7 +100,8 @@
 #       commit}; from a dirty checkout no entry is written and ledger is
 #       {dir, written: false, why}. A check that leaves the checkout changed
 #       writes no entry, nor does any check after it: each such result says
-#       why in ledger_why. A FOUND command is never ledgered.
+#       why in ledger_why, as does a result whose entry can't be written (also
+#       said on stderr; the run goes on). A FOUND command is never ledgered.
 #       --reuse is the verifier's spot check (#547, ADR 0006). When the
 #       ledger offers a green entry for DIR's tree for every recorded check this
 #       call would run, it runs only one of them, picked at random
@@ -129,7 +130,8 @@
 #       worker's full suite, worker-suite.sh), so the suite's result is in the
 #       ledger too and its environment names the host it ran on ({os, needs,
 #       host}; os null unless H is this machine). Prints {ledger: <entry>}, or
-#       {ledger: null, ledger_why} with no ledger. Exit 0, 1 unknown S, 2 usage.
+#       {ledger: null, ledger_why} with no ledger. Exit 0, 1 unknown S or an
+#       entry that can't be written (said on stderr), 2 usage.
 #
 # F defaults to D/CODING_STANDARDS.md; D and DIR default to the top of the
 # git checkout holding the current directory (or the current directory).
@@ -144,6 +146,7 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/priority-lib.sh
 . "$SCRIPT_DIR/lib/priority-lib.sh"
+. "$SCRIPT_DIR/lib/clock-lib.sh"
 
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 die() { printf 'checks.sh: %s\n' "$*" >&2; exit 1; }
@@ -389,7 +392,8 @@ next_seq() {
 LEDGER_ORDER='[(.seq // 0), .written_at]'
 
 # ledger_write json command rc result seconds logfile [environment]: writes
-# the entry and prints its path.
+# the entry and prints its path. 1 when it can't be written: each write is
+# tested, since errexit doesn't reach inside the caller's $(...) (#974).
 ledger_write() {
   local env="${7:-}" key="" hermetic=""
   [ -n "$env" ] || env=$(environment_of "$1" "$2")
@@ -397,18 +401,18 @@ ledger_write() {
   # that is neither a recorded check nor a join of them can't be vouched for
   hermetic=$(printf '%s' "$1" | jq -r --arg c "$2" "$JOINED_JQ"'joined($c) | length > 0 and all(.[]; .hermetic != false)')
   key=$(ledger_key "$LEDGER_TREE" "$2" "$env")
-  cp "$6" "$LEDGER/$key.log"
+  cp "$6" "$LEDGER/$key.log" || return 1
   local writer="${ARTISAN_RESULT_FILE:-}" seq=""
   writer=${writer##*/}
-  seq=$(next_seq)
+  seq=$(next_seq) || return 1
   jq -n --argjson seq "$seq" --arg writer "${writer%.result.json}" --arg tree "$LEDGER_TREE" --arg commit "$LEDGER_COMMIT" --arg c "$2" --argjson env "$env" \
     --argjson hermetic "$hermetic" --argjson rc "$3" --arg r "$4" --argjson sec "$5" \
     --arg log "$LEDGER/$key.log" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     '{tree: $tree, commit: $commit, command: $c, environment: $env, hermetic: $hermetic,
       passed: ($rc == 0), exit_code: $rc, result: $r, seconds: $sec, log: $log, written_at: $at, seq: $seq,
       writer: (if $writer == "" then null else $writer end)}' \
-    >"$LEDGER/$key.json.tmp.$$"
-  mv "$LEDGER/$key.json.tmp.$$" "$LEDGER/$key.json"
+    >"$LEDGER/$key.json.tmp.$$" || { rm -f "$LEDGER/$key.json.tmp.$$"; return 1; }
+  mv "$LEDGER/$key.json.tmp.$$" "$LEDGER/$key.json" || return 1
   printf '%s\n' "$LEDGER/$key.json"
 }
 
@@ -465,7 +469,10 @@ cmd_record() {
   if [ -z "$HOST" ] || suite_host_is_local "$HOST"; then os=$(jq -nc --arg o "$(host_os)" '$o'); fi
   env=$(environment_of "$json" "$COMMAND" | jq -c --argjson os "$os" --arg h "$HOST" '.os = $os | .host = (if $h == "" then null else $h end)')
   last=$(awk 'NF { l = $0 } END { print l }' "$LOGFILE" | cut -c1-200)
-  jq -nc --arg e "$(ledger_write "$json" "$COMMAND" "$EXIT_CODE" "$last" "$SECONDS_TOOK" "$LOGFILE" "$env")" '{ledger: $e}'
+  local entry=""
+  entry=$(ledger_write "$json" "$COMMAND" "$EXIT_CODE" "$last" "$SECONDS_TOOK" "$LOGFILE" "$env") \
+    || die "could not write the ledger entry in $LEDGER"
+  jq -nc --arg e "$entry" '{ledger: $e}'
 }
 
 cmd_run() {
@@ -548,9 +555,9 @@ EOF
     fi
     i=$((i + 1))
     rc=0
-    t0=$SECONDS
+    t0=$(clock_now)
     (cd "$IN" && priority_run sh -c "$cmd") >"$tmp" 2>&1 </dev/null || rc=$?
-    took=$((SECONDS - t0))
+    took=$(clock_since "$t0")
     last=$(awk 'NF { l = $0 } END { print l }' "$tmp" | cut -c1-200)
     local log=
     if [ -n "$logs" ]; then cp "$tmp" "$logs/$i.log"; log="$logs/$i.log"; fi
@@ -574,7 +581,11 @@ EOF
       LEDGER_DIRTIED="this check changed the checkout, so neither it nor a check after it is ledgered"
       entry_why=$LEDGER_DIRTIED
     elif [ -n "$LEDGER_TREE" ]; then
-      entry=$(ledger_write "$json" "$cmd" "$rc" "$last" "$took" "$tmp")
+      # the check's verdict stands without its entry, so the run carries on
+      if ! entry=$(ledger_write "$json" "$cmd" "$rc" "$last" "$took" "$tmp"); then
+        entry="" entry_why="could not write the ledger entry in $LEDGER"
+        printf 'checks.sh: %s for %s\n' "$entry_why" "$cmd" >&2
+      fi
     elif [ -n "$LEDGER_DIRTIED" ]; then
       entry_why="an earlier check changed the checkout"
     fi

@@ -271,6 +271,186 @@ test_an_addition_made_while_a_wave_holds_the_lock_joins_at_the_orchestrators_swe
   assert_eq 1.13 "$(state_get '.plan.budget_usd')" "a second sweep adds nothing"
 }
 
+# ----------------------------------------------------------------- decide
+
+# Ticket 1 blocked with a waiting exception decision (id 1).
+block_ticket_1() {
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"] |= (.status = "blocked" | .attempts = 1 | .blocked_reason = "the worker vanished")'
+  queue_decision '{"kind": "exception", "ticket": "1", "question": "Retry with notes or drop?"}'
+}
+
+queue_decision() {
+  printf '%s\n' "$1" >"$TEST_TMPDIR/decision.json"
+  "$SCRIPTS/state.sh" decision "$RUN_DIR" "$TEST_TMPDIR/decision.json"
+}
+
+# Hands the lock from the chat to a live "orchestrator"; sets ORCH.
+orchestrator_takes_the_lock() {
+  ORCH=$(start_worker)
+  "$SCRIPTS/state.sh" unlock "$RUN_DIR"
+  "$SCRIPTS/state.sh" lock "$RUN_DIR" "$ORCH"
+}
+
+orch_sweep() { ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard; }
+
+test_a_decision_made_while_a_wave_holds_the_lock_is_applied_at_the_orchestrators_sweep() {
+  setup_levers
+  block_ticket_1
+  orchestrator_takes_the_lock
+  ( unset ARTISAN_WRITER_PID; "$L" decide "$RUN_DIR" 1 retry --note "Commit after each file" >"$TEST_TMPDIR/out" )
+  assert_contains "$(cat "$TEST_TMPDIR/out")" "orchestrator holds the state lock"
+  [ -f "$RUN_DIR/levers/decide-1.json" ] || fail "no lever file"
+  assert_eq waiting "$(state_get '.decisions[0].status')"
+  assert_contains "$(orch_sweep)" "#1 is queued, dispatch it again"
+  assert_eq decided "$(state_get '.decisions[0].status')"
+  assert_eq Artisan "$(state_get '.decisions[0].by')"
+  assert_eq Artisan "$(state_get '[.events[] | select(.event == "decided")] | first | .by')"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq "Commit after each file" "$(state_get '.tickets["1"].notes[0].note')"
+  assert_eq 1 "$(state_get '.tickets["1"].extra_attempts')"
+  assert_eq '["1"]' "$(jq -c '.plan.scope' "$RUN_DIR/state.json")" "a decide request adds no work"
+  orch_sweep
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "decided")] | length')" "a second sweep applies nothing"
+  assert_eq 1 "$(state_get '.tickets["1"].extra_attempts')"
+  # The orchestrator's redispatch gives the fresh worker the note.
+  ARTISAN_WRITER_PID=$ORCH "$W" dispatch "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(cat "$RUN_DIR"/prompts/1.*.md)" "Commit after each file"
+  assert_not_contains "$(cat "$RUN_DIR"/prompts/1.*.md)" "exception gate #"
+  wait_for "$RUN_DIR/results/1.2.exit.json" 60
+}
+
+test_a_retry_queued_under_the_lock_closes_the_tickets_exception_gate() {
+  setup_levers
+  block_ticket_1
+  jq -n '{number: 4, title: "Exception gate", state: "open", labels: [], body: ""}' >"$FAKE_GH_DIR/issue-4.json"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.decisions[0].issue = 4 | .exception_gates = [{id: "exception-1", kind: "exception",
+    status: "open", issue: 4, ticket: "1", tickets: ["1"], decision: 1, answered: []}]'
+  orchestrator_takes_the_lock
+  ( unset ARTISAN_WRITER_PID; "$L" decide "$RUN_DIR" 1 retry --note "Commit after each file" >/dev/null )
+  orch_sweep >/dev/null
+  assert_eq decided "$(state_get '.exception_gates[0].status')"
+  assert_eq Artisan "$(state_get '.exception_gates[0].outcome.by')"
+  assert_eq null "$(state_get '.exception_gates[0].outcome.close_pending')"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq 4 "$(state_get '.tickets["1"].notes[0].issue')"
+  assert_eq CLOSED "$(jq -r '.state | ascii_upcase' "$FAKE_GH_DIR/issue-4.json")"
+}
+
+test_a_decision_with_no_lock_holder_is_applied_at_once() {
+  setup_levers
+  block_ticket_1
+  "$L" decide "$RUN_DIR" 1 retry --note "Commit after each file" --by Andrew >/dev/null
+  assert_eq decided "$(state_get '.decisions[0].status')"
+  assert_eq Andrew "$(state_get '.decisions[0].by')"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  [ ! -e "$RUN_DIR/levers/decide-1.json" ] || fail "a lever file was left"
+}
+
+test_a_decision_that_is_not_waiting_or_a_choice_wrong_for_its_kind_is_refused_with_no_lever_file() {
+  setup_levers
+  block_ticket_1
+  queue_decision '{"kind": "orchestrator-exit", "wave": 1, "tickets": [], "question": "resume, retry or halt?"}'
+  queue_decision '{"kind": "usage", "question": "resume, raise or stop?"}'
+  orchestrator_takes_the_lock
+  unset ARTISAN_WRITER_PID
+  assert_status 6 "$L" decide "$RUN_DIR" 9 retry --note x
+  assert_status 2 "$L" decide "$RUN_DIR" 1 drop
+  assert_status 2 "$L" decide "$RUN_DIR" 1 retry
+  assert_status 2 "$L" decide "$RUN_DIR" 2 merge
+  assert_status 6 "$L" decide "$RUN_DIR" 3 resume
+  assert_status 2 "$L" decide "$RUN_DIR" 2 halt --reach nowhere
+  [ -z "$(ls "$RUN_DIR/levers" 2>/dev/null)" ] || fail "a refused decision left a lever file"
+}
+
+test_a_decision_answered_before_the_sweep_leaves_the_queued_request_unapplied_and_says_so_once() {
+  setup_levers
+  block_ticket_1
+  orchestrator_takes_the_lock
+  ( unset ARTISAN_WRITER_PID; "$L" decide "$RUN_DIR" 1 retry --note x >/dev/null )
+  ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 drop
+  orch_sweep
+  orch_sweep
+  assert_eq drop "$(state_get '.decisions[0].choice')"
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "lever-refused")] | length')"
+}
+
+# Ticket 1 blocked on its worker's design question (decision id 1), as the
+# sweep leaves it.
+block_ticket_1_on_design() {
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"] |= (.status = "blocked" | .attempts = 1
+    | .result = {status: "blocked"})'
+  queue_decision '{"kind": "design", "ticket": "1", "question": "One queue or two?", "recommendation": "One queue"}'
+}
+
+test_a_design_decision_queues_its_ticket_again_with_the_ruling_and_no_attempt_used() {
+  setup_levers
+  block_ticket_1_on_design
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues, one per lane" --note "Name them by lane"
+  assert_eq decided "$(state_get '.decisions[0].status')"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq 1 "$(state_get '.tickets["1"].attempts')"
+  assert_eq 0 "$(state_get '.tickets["1"].failures | length')"
+  assert_eq null "$(state_get '.tickets["1"].extra_attempts')"
+  assert_contains "$(state_get '.tickets["1"].steering[0].note')" "Two queues, one per lane"
+  assert_contains "$(state_get '.tickets["1"].steering[0].note')" "Name them by lane"
+  "$W" dispatch "$RUN_DIR" 1 >/dev/null
+  assert_contains "$(cat "$RUN_DIR"/prompts/1.*.md)" "Two queues, one per lane"
+  assert_contains "$(cat "$RUN_DIR"/prompts/1.*.md)" "One queue or two?"
+  wait_for "$RUN_DIR/results/1.2.exit.json" 60
+}
+
+test_a_design_ruling_made_while_a_wave_holds_the_lock_queues_the_ticket_at_the_sweep() {
+  setup_levers
+  block_ticket_1_on_design
+  orchestrator_takes_the_lock
+  ( unset ARTISAN_WRITER_PID; "$L" decide "$RUN_DIR" 1 "Two queues" >/dev/null )
+  assert_contains "$(orch_sweep)" "#1 is queued, dispatch it again"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_contains "$(state_get '.tickets["1"].steering[0].note')" "Two queues"
+}
+
+test_a_design_ruling_for_a_ticket_no_longer_blocked_on_it_is_only_recorded() {
+  setup_levers
+  block_ticket_1_on_design
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "dropped"'
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues"
+  assert_eq decided "$(state_get '.decisions[0].status')"
+  assert_eq dropped "$(state_get '.tickets["1"].status')"
+  assert_eq null "$(state_get '.tickets["1"].steering')"
+}
+
+test_a_ruled_tickets_uncommitted_work_is_committed_before_the_fresh_worker() {
+  setup_levers
+  block_ticket_1_on_design
+  git_quiet -C "$PROJECT" worktree add -q -b agent/1 "$TEST_TMPDIR/prev"
+  echo half >"$TEST_TMPDIR/prev/half.txt"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" ".tickets[\"1\"] |= (.worktree = \"$TEST_TMPDIR/prev\" | .branch = \"agent/1\")"
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues"
+  "$W" dispatch "$RUN_DIR" 1 >/dev/null
+  assert_eq half "$(git -C "$PROJECT" show agent/1:half.txt)"
+  wait_for "$RUN_DIR/results/1.2.exit.json" 60
+}
+
+test_a_design_ruling_for_a_ticket_also_waiting_on_a_question_is_kept_but_does_not_queue_it() {
+  setup_levers
+  block_ticket_1_on_design
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].blocked_reason = "waiting on the answer to #9"'
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues"
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_eq "waiting on the answer to #9" "$(state_get '.tickets["1"].blocked_reason')"
+  assert_contains "$(state_get '.tickets["1"].steering[0].note')" "Two queues"
+}
+
+test_a_design_ruling_leaves_a_ticket_with_a_waiting_exception_decision_to_that_decision() {
+  setup_levers
+  block_ticket_1_on_design
+  queue_decision '{"kind": "exception", "ticket": "1", "question": "Retry with notes or drop?"}'
+  "$SCRIPTS/state.sh" decide "$RUN_DIR" 1 "Two queues"
+  assert_eq blocked "$(state_get '.tickets["1"].status')"
+  assert_eq null "$(state_get '.tickets["1"].steering')"
+}
+
 # ------------------------------------------------------------------ urgent
 
 test_an_urgent_ticket_dispatches_at_once_on_an_extra_slot_from_main() {
@@ -656,4 +836,289 @@ test_the_runs_own_prs_leave_out_the_urgent_ticket() {
     | .tickets["1"].merge_commit = $c | .integration.merges = []
     | .end_gate = {status: "approved", boundary: {value: "ticket"}}' --arg c "$(git -C "$PROJECT" rev-parse run/r1)"
   assert_eq "1" "$("$E" prs "$RUN_DIR" --json | jq -r '[.[].tickets[]] | join(",")')"
+}
+
+# --------------------------------------------- hold, release, set, files (#912)
+
+WW="$PLUGIN_ROOT/scripts/wave-width.sh"
+
+# Scope ["1","2"], both queued and on the frontier.
+two_on_the_frontier() {
+  setup_levers '["1","2"]'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.frontier = ["1","2"]'
+}
+pick() { "$WW" pick "$RUN_DIR" 2>"$TEST_TMPDIR/pick.err" | tr '\n' ' '; }
+
+test_a_held_ticket_is_not_picked_or_dispatched_until_released() {
+  two_on_the_frontier
+  "$L" hold "$RUN_DIR" 1 --why "wait for the release" >/dev/null
+  assert_eq "2 " "$(pick)"
+  assert_contains "$(cat "$TEST_TMPDIR/pick.err")" "held #1: held by the Artisan: wait for the release"
+  assert_status 10 "$WW" check "$RUN_DIR" 1
+  "$L" release "$RUN_DIR" 1 >/dev/null
+  assert_eq "1 2 " "$(pick)"
+}
+
+test_a_hold_made_under_the_orchestrators_lock_holds_before_and_after_the_sweep() {
+  two_on_the_frontier
+  orchestrator_takes_the_lock
+  out=$("$L" hold "$RUN_DIR" 1)
+  assert_contains "$out" "orchestrator holds the state lock"
+  assert_eq "2 " "$(pick)" "held before the sweep"
+  ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "held")] | length')" "applied once"
+  assert_eq "2 " "$(pick)"
+}
+
+test_holding_a_ticket_that_is_not_in_the_run_is_refused() {
+  setup_levers
+  assert_status 6 "$L" hold "$RUN_DIR" 9
+}
+
+test_a_run_number_set_under_the_lock_takes_effect_at_the_next_sweep() {
+  setup_levers
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config = $c' --argjson c "$("$SCRIPTS/config.sh" defaults)"
+  orchestrator_takes_the_lock
+  out=$("$L" set "$RUN_DIR" max_agents 3 --why "more room")
+  assert_contains "$out" "orchestrator holds the state lock"
+  assert_eq 2 "$(state_get '.plan.max_agents')"
+  ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  assert_eq 3 "$(state_get '.plan.max_agents')"
+  assert_eq "max_agents 3 more room" "$(state_get '.events[] | select(.event == "override-set") | "\(.key) \(.value) \(.why)"')"
+}
+
+test_set_refuses_an_unknown_key_or_a_bad_value_as_state_override_does() {
+  setup_levers
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config = $c' --argjson c "$("$SCRIPTS/config.sh" defaults)"
+  local pair= want= got= rc= rc2=
+  for pair in "no_such_key 3" "max_agents lots" "max_agents -1"; do
+    rc=0; want=$("$SCRIPTS/state.sh" override "$RUN_DIR" $pair 2>&1) || rc=$?
+    rc2=0; got=$("$L" set "$RUN_DIR" $pair 2>&1) || rc2=$?
+    assert_eq "$rc" "$rc2" "$pair"
+    want=${want##*: }
+    assert_contains "$got" "$want"
+  done
+  assert_eq 0 "$(ls "$RUN_DIR"/levers 2>/dev/null | wc -l | tr -d ' ')" "nothing queued"
+}
+
+test_files_changed_under_the_lock_apply_at_the_next_sweep_and_are_logged() {
+  setup_levers
+  orchestrator_takes_the_lock
+  "$L" files "$RUN_DIR" 1 c/x.sh c/y.sh >/dev/null
+  assert_eq '["a/"]' "$(state_get '.plan.tickets["1"].expected_files | tojson')"
+  ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  assert_eq '["c/x.sh","c/y.sh"]' "$(state_get '.plan.tickets["1"].expected_files | tojson')"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "plan-set" and .ticket == "1")] | length')"
+}
+
+test_a_refused_files_change_is_printed_and_logged() {
+  setup_levers
+  local rc=0 out=
+  out=$("$L" files "$RUN_DIR" 9 c/x.sh 2>&1) || rc=$?
+  assert_eq 6 "$rc"
+  assert_contains "$out" "not in the approved scope"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "lever-refused" and .ticket == "9")] | length')"
+  orchestrator_takes_the_lock
+  rc=0; out=$("$L" files "$RUN_DIR" 8 c/x.sh 2>&1) || rc=$?
+  assert_eq 6 "$rc"
+  assert_contains "$out" "not in the approved scope"
+  ARTISAN_WRITER_PID=$ORCH "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "lever-refused" and .ticket == "8")] | length')"
+}
+
+test_tickets_sharing_only_a_one_entry_per_line_file_are_dispatched_together() {
+  two_on_the_frontier
+  "$L" files "$RUN_DIR" 1 a/x.sh scripts/README.md >/dev/null
+  "$L" files "$RUN_DIR" 2 b/x.sh scripts/README.md >/dev/null
+  assert_eq "1 2 " "$(pick)"
+  "$L" files "$RUN_DIR" 2 a/x.sh plugins/p/references/state-file.md >/dev/null
+  assert_eq "1 " "$(pick)" "a real shared file still serialises"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.config.one_entry_per_line_files = []'
+  "$L" files "$RUN_DIR" 2 b/x.sh scripts/README.md >/dev/null
+  assert_eq "1 " "$(pick)" "the list is the config's"
+}
+
+test_a_run_whose_queued_tickets_are_all_held_says_so_rather_than_launch() {
+  setup_levers
+  "$L" hold "$RUN_DIR" 1 >/dev/null
+  assert_contains "$("$W" status "$RUN_DIR" 2>&1)" "held by the Artisan"
+}
+
+# --------------------------------------------------------- pause and resume
+
+test_a_paused_run_refuses_a_queued_ticket_and_a_retry_and_still_dispatches_an_urgent_one() {
+  setup_levers '["1","2"]'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.frontier = ["1", "2"]'
+  "$L" pause "$RUN_DIR" --why "release 1.2" >/dev/null
+  assert_status 25 "$W" dispatch "$RUN_DIR" 1
+  assert_contains "$("$W" dispatch "$RUN_DIR" 1 2>&1 || true)" "paused: release 1.2"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].attempts = 1 | .tickets["1"].failures = [{reason: "x", attempt: 1}]'
+  assert_status 25 "$W" dispatch "$RUN_DIR" 1
+  assert_eq "" "$("$PLUGIN_ROOT/scripts/wave-width.sh" pick "$RUN_DIR" 2>/dev/null)"
+  "$L" urgent "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.25 --expected-files c/x.sh >/dev/null
+  assert_eq "3" "$("$PLUGIN_ROOT/scripts/wave-width.sh" pick "$RUN_DIR" 2>/dev/null)"
+  WORKER_SLEEP=30 "$W" dispatch "$RUN_DIR" 3 >/dev/null
+  "$L" resume "$RUN_DIR" >/dev/null
+  assert_eq "null" "$(jq -c .paused "$RUN_DIR/state.json")"
+  assert_contains "$("$PLUGIN_ROOT/scripts/wave-width.sh" pick "$RUN_DIR" 2>/dev/null)" "1"
+  assert_status 6 "$L" resume "$RUN_DIR"
+}
+
+test_a_pause_asked_while_another_pid_holds_the_lock_counts_at_once_and_joins_at_the_sweep() {
+  setup_levers
+  local holder=
+  holder=$(start_worker)
+  "$SCRIPTS/state.sh" unlock "$RUN_DIR"
+  "$SCRIPTS/state.sh" lock "$RUN_DIR" "$holder"
+  assert_contains "$(unset ARTISAN_WRITER_PID; "$L" pause "$RUN_DIR" --why hold-on --by Sam)" "next sweep"
+  assert_eq "null" "$(jq -c .paused "$RUN_DIR/state.json")"
+  assert_status 25 env ARTISAN_WRITER_PID="$holder" "$W" dispatch "$RUN_DIR" 1
+  ARTISAN_WRITER_PID=$holder "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  assert_eq "hold-on Sam" "$(jq -r '.paused | "\(.why) \(.by)"' "$RUN_DIR/state.json")"
+  assert_contains "$(unset ARTISAN_WRITER_PID; "$L" resume "$RUN_DIR")" "next sweep"
+  ARTISAN_WRITER_PID=$holder "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  assert_eq "null" "$(jq -c .paused "$RUN_DIR/state.json")"
+}
+
+test_status_and_the_digest_show_the_pause_and_an_idle_paused_orchestrator_exits() {
+  setup_levers
+  assert_status 1 "$W" park-idle "$RUN_DIR"
+  "$L" pause "$RUN_DIR" --why "release 1.2" >/dev/null
+  local out=
+  out=$("$W" status "$RUN_DIR" 2>&1)
+  assert_contains "$out" "paused: release 1.2, since 20"
+  assert_contains "$out" "next: parked"
+  assert_contains "$out" "waits on the Artisan"
+  assert_contains "$("$PLUGIN_ROOT/scripts/run-digest.sh" --run-dir "$RUN_DIR" --peek)" "paused: release 1.2, since 20"
+  assert_contains "$("$W" park-idle "$RUN_DIR")" "idle: paused"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "in_flight"'
+  assert_status 1 "$W" park-idle "$RUN_DIR"
+}
+
+test_a_paused_run_with_a_red_base_is_idle_and_parked_and_an_unswept_resume_ends_the_idle() {
+  setup_levers
+  "$L" pause "$RUN_DIR" --why release >/dev/null
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "returned" | .base_park = {ticket: "1", why: "red"}'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].attempts = 1
+    | .tickets["1"].evidence = {attempt: 1, verdict: "pass"}'
+  assert_contains "$("$W" park-idle "$RUN_DIR")" "idle: paused"
+  local holder=
+  holder=$(start_worker)
+  "$SCRIPTS/state.sh" unlock "$RUN_DIR"
+  "$SCRIPTS/state.sh" lock "$RUN_DIR" "$holder"
+  ( unset ARTISAN_WRITER_PID; "$L" resume "$RUN_DIR" >/dev/null )
+  assert_status 1 "$W" park-idle "$RUN_DIR"
+}
+
+# -------------------------------------------------------------- fast-track (#911)
+
+fast_track() { # ticket, then options
+  local t=$1; shift
+  "$L" fast-track "$RUN_DIR" "$t" --model claude-sonnet-5-5 --estimate-usd 0.25 "$@"
+}
+
+test_fast_track_pauses_the_run_and_dispatches_on_the_urgent_slot_in_one_call() {
+  setup_levers '["1","2"]'
+  export WORKER_SLEEP=30
+  git_quiet -C "$PROJECT" commit --allow-empty -m "main moves on"
+  fast_track 3 --why "the gate is broken" >"$TEST_TMPDIR/out"
+  assert_eq "the gate is broken" "$(state_get '.paused.why')"
+  assert_eq in_flight "$(state_get '.tickets["3"].status')"
+  assert_eq true "$(state_get '.tickets["3"].urgent')"
+  assert_eq "$(git -C "$PROJECT" rev-parse main)" "$(state_get '.tickets["3"].base')"
+  assert_status 25 "$W" dispatch "$RUN_DIR" 1
+  assert_contains "$("$W" status "$RUN_DIR")" "fast-track: #3 at build"
+}
+
+test_fast_track_with_requeue_returns_in_flight_work_to_the_queue_uncharged_and_committed() {
+  setup_levers '["1","2"]'
+  export WORKER_SLEEP=30
+  "$W" dispatch "$RUN_DIR" 1 >/dev/null
+  echo half >"$(state_get '.tickets["1"].worktree')/half.txt"
+  fast_track 3 --requeue >"$TEST_TMPDIR/out"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq 0 "$(state_get '.tickets["1"].failures // [] | length')"
+  assert_eq 1 "$(state_get '.tickets["1"].steering | length')"
+  assert_contains "$(git -C "$PROJECT" show --name-only --format=%s agent/1)" "half.txt"
+  assert_eq in_flight "$(state_get '.tickets["3"].status')"
+}
+
+test_a_refused_fast_track_leaves_the_run_unpaused() {
+  setup_levers '["1","2"]'
+  assert_status 6 fast_track 1
+  assert_eq null "$(state_get '.paused')"
+  assert_eq null "$(state_get '.fast_track')"
+}
+
+test_fast_track_under_the_orchestrators_lock_is_queued_and_status_names_its_step() {
+  setup_levers '["1","2"]'
+  orchestrator_takes_the_lock
+  fast_track 3 >"$TEST_TMPDIR/out"
+  assert_contains "$(cat "$TEST_TMPDIR/out")" "next sweep"
+  assert_contains "$(ARTISAN_WRITER_PID=$ORCH "$W" status "$RUN_DIR")" "fast-track: #3 at dispatch"
+  orch_sweep >/dev/null
+  assert_eq 3 "$(state_get '.fast_track.ticket')"
+  assert_contains "$(ARTISAN_WRITER_PID=$ORCH "$W" status "$RUN_DIR")" "fast-track: #3 at dispatch"
+  assert_eq 3 "$("$L" pending "$RUN_DIR")"
+}
+
+# The urgent ticket returned and passed, as one the fast-track dispatched.
+setup_fast_track_returned() {
+  setup_urgent_returned
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.fast_track = {ticket: "3", at: 1, by: "Artisan", keep_paused: false}
+    | .paused = {why: "fast-track of #3", by: "Artisan", since: 1}'
+  export ARTISAN_CHECK_GRACE_SECONDS=0 ARTISAN_CHECK_POLL_SECONDS=0 FAKE_CLAUDE_SCRIPT_ORCHESTRATOR="$TEST_TMPDIR/orch.sh"
+  echo "sleep 30" >"$FAKE_CLAUDE_SCRIPT_ORCHESTRATOR"
+}
+
+test_fast_track_finish_merges_the_approved_pr_syncs_main_relaunches_and_lifts_the_pause() {
+  setup_fast_track_returned
+  assert_contains "$("$W" status "$RUN_DIR")" "fast-track: #3 at end gate"
+  "$E" urgent-open "$RUN_DIR" 3 >/dev/null
+  assert_status 6 "$L" fast-track-finish "$RUN_DIR" 3
+  "$E" urgent-approve "$RUN_DIR" 3 >/dev/null
+  assert_contains "$("$W" status "$RUN_DIR")" "fast-track: #3 at PR"
+  printf 'b\n' >"$TEST_TMPDIR/body.md"
+  "$E" urgent-cut "$RUN_DIR" 3 --body-file "$TEST_TMPDIR/body.md" >/dev/null
+  assert_contains "$("$W" status "$RUN_DIR")" "fast-track: #3 at merge"
+  git_quiet -C "$PROJECT" merge --no-ff -m "Merge PR 1" agent/3
+  "$L" fast-track-finish "$RUN_DIR" 3 >"$TEST_TMPDIR/out" 2>"$TEST_TMPDIR/err" \
+    || fail "finish failed: $(cat "$TEST_TMPDIR/out" "$TEST_TMPDIR/err")"
+  assert_eq MERGED "$(jq -r .state "$FAKE_GH_DIR/pr-1.json")"
+  assert_eq merged "$(state_get '.tickets["3"].status')"
+  assert_eq null "$(state_get '.paused')"
+  assert_eq 1 "$(state_get '.orchestrators | length')"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "orchestrator-restart")] | length')"
+  case "$("$W" status "$RUN_DIR")" in *fast-track:*) fail "a finished fast-track is still listed" ;; esac
+}
+
+test_fast_track_finish_merges_nothing_while_an_orchestrator_holds_the_lock() {
+  setup_fast_track_returned
+  "$E" urgent-open "$RUN_DIR" 3 >/dev/null
+  "$E" urgent-approve "$RUN_DIR" 3 >/dev/null
+  printf 'b\n' >"$TEST_TMPDIR/body.md"
+  "$E" urgent-cut "$RUN_DIR" 3 --body-file "$TEST_TMPDIR/body.md" >/dev/null
+  orchestrator_takes_the_lock
+  assert_status 3 "$L" fast-track-finish "$RUN_DIR" 3
+  assert_eq OPEN "$(jq -r '.state // "OPEN"' "$FAKE_GH_DIR/pr-1.json")"
+}
+
+test_a_fast_tracks_release_is_retried_recorded_on_its_gate_and_an_earlier_pause_stays() {
+  setup_fast_track_returned
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.fast_track.keep_paused = true'
+  mkdir -p "$PROJECT/.artisan-agent"
+  printf 'end_gate:\n  release_command: test -e %s\n' "$TEST_TMPDIR/releasable" >>"$PROJECT/.artisan-agent/config.yml"
+  "$E" urgent-open "$RUN_DIR" 3 >/dev/null
+  "$E" urgent-approve "$RUN_DIR" 3 >/dev/null
+  printf 'b\n' >"$TEST_TMPDIR/body.md"
+  "$E" urgent-cut "$RUN_DIR" 3 --body-file "$TEST_TMPDIR/body.md" >/dev/null
+  git_quiet -C "$PROJECT" merge --no-ff -m "Merge PR 1" agent/3
+  assert_status 1 "$L" fast-track-finish "$RUN_DIR" 3
+  assert_contains "$("$W" status "$RUN_DIR")" "fast-track: #3 at merge"
+  touch "$TEST_TMPDIR/releasable"
+  "$L" fast-track-finish "$RUN_DIR" 3 >"$TEST_TMPDIR/out" 2>"$TEST_TMPDIR/err" \
+    || fail "finish failed: $(cat "$TEST_TMPDIR/out" "$TEST_TMPDIR/err")"
+  assert_eq "true null" "$(state_get '"\(.urgent_gates["3"].released.at != null) \(.end_gate.released // null)"')"
+  assert_eq "fast-track of #3" "$(state_get '.paused.why')"
 }

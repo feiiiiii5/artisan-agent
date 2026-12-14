@@ -1,6 +1,6 @@
 # Levers on a running run
 
-How the Artisan changes a run that is already going (#76): **steering** a worker, **adding work**, and **urgent** tickets. Script: `${CLAUDE_PLUGIN_ROOT}/scripts/lever.sh`, with `wave.sh dispatch` and `end-gate.sh urgent-*`. Tested in `tests/levers.test.sh` and `tests/main-checkout.test.sh`. Skills cite this file rather than copying it.
+How the Artisan changes a run that is already going (#76): **steering** a worker, **deciding** a waiting decision, **holding** a ticket, **pausing** dispatch, **fast-tracking** a blocking fix, changing a **run number** or a ticket's **expected files**, **adding work**, and **urgent** tickets. Script: `${CLAUDE_PLUGIN_ROOT}/scripts/lever.sh`, with `wave.sh dispatch` and `end-gate.sh urgent-*`. Tested in `tests/levers.test.sh` and `tests/main-checkout.test.sh`. Skills cite this file rather than copying it.
 
 ## Steering
 
@@ -13,6 +13,60 @@ lever.sh steer <run> <ticket> --note "what to do differently"
 It stops the ticket's worker, commits what it had not committed to its branch as WIP, and puts the ticket back to `queued` with the notes kept in `tickets.<t>.steering`. The next `wave.sh dispatch` is a fresh worker on the same branch with the notes in its prompt. **It is steering, not a failed attempt:** `failures` does not grow, the event is `steered`, and the ticket keeps its attempts under `attempts_per_ticket`.
 
 While a wave's orchestrator holds the state lock, the chat can't write the state file. `steer` leaves `steering/<ticket>.<attempt>.json`, stops the worker, and the orchestrator's next sweep (`sweep.sh`) records the steering from that file instead of a failed attempt.
+
+## Deciding
+
+A waiting decision is answered with `lever.sh decide`, whether or not a wave's orchestrator holds the state lock (#920):
+
+```bash
+lever.sh decide <run> <decision-id> <choice> [--note TEXT] [--by NAME] [--why W]   # state.sh decide's options
+```
+
+With no lock holder it applies at once through `state.sh decide`. While an orchestrator holds the lock it writes `levers/decide-<id>.json` and exits 0, and the orchestrator's next sweep applies it, by the Artisan's name (`--by` changes it). `retry` on the exception decision of a blocked ticket needs `--note`: it does what `gate-action.sh retry` does. The ticket goes back to `queued` with the note and one more attempt, for a fresh worker. Its exception gate, if it has one, is decided, and the sweep comments on and closes the gate issue (tried again at the next sweep when GitHub fails). An `unmeetable` gate needs no `--note` ("retry anyway").
+
+Any answer to a `design` decision (a worker's design question, #976) puts its ticket back to `queued` with the ruling as steering: the question, the choice, `--note` and the worker's recommendation. No attempt is used, and the next worker's brief carries the ruling. Give the ruling as the choice, in one sentence, for example `lever.sh decide <run> 3 "Two queues, one per lane"`. A ticket that is no longer blocked, or that has its own exception decision waiting, is left as it is and the answer is only recorded. A ticket also waiting on a filed question stays blocked until that is answered, and keeps the ruling for its next brief.
+
+It refuses when the ruling is written, leaving no lever file:
+
+- 6: the decision is not waiting. Also the ticket of an exception decision that is neither blocked nor waiting at its exception gate. Also a kind another command answers: `review-gate`, `risk-gate`, `end-gate`, `usage`, `overrun`, `ci`, `question` or `defer-question`.
+- 2: a retry with no `--note`, or a choice its kind does not take. The choices are:
+  - `exception`: `retry`. Its other answers need the exception gate and `gate-action.sh`.
+  - `guardrail-base` exception: `merge`, `keep-base`, `halt`.
+  - `orchestrator-exit`: `resume`, `retry`, `halt`.
+  - `end-gate-setup`: `retry`, `bypass`.
+  - `base-red`: `retry`.
+  - Other kinds take any choice.
+
+The sweep checks again. A ruling that no longer passes (the decision was answered otherwise in between) changes nothing and logs one `lever-refused` event.
+
+## Holding, run numbers and expected files
+
+```bash
+lever.sh hold <run> <ticket> [--why W]
+lever.sh release <run> <ticket> [--why W]
+lever.sh set <run> <key> <value> [--why W]        # e.g. set <run> max_agents 3
+lever.sh files <run> <ticket> <path>... [--why W]
+```
+
+Each queues a request in `levers/req-<n>.json`, as `add` does. With no lock holder it applies at once; while an orchestrator holds the lock, that orchestrator's next sweep applies it. Every applied or refused request logs one event that names it.
+
+- **hold** keeps one ticket back: it is not dispatched or retried, and `wave-width.sh pick` prints `held #<t>: held by the Artisan: <why>`. A hold counts from the moment it is asked, before the sweep. A worker already in flight carries on. **release** lifts it. A run whose queued tickets are all held drains as for any other held queue.
+- **set** takes the keys and value checks of `state.sh override`. A bad key or value is refused at once, with nothing queued.
+- **files** replaces the ticket's expected files, as `state.sh set-plan <ticket> expected_files` does. A ticket outside the run is refused (exit 6), and the refusal is printed and logged as `lever-refused`.
+
+## Pausing and resuming
+
+```bash
+lever.sh pause <run> [--why W] [--by NAME]
+lever.sh resume <run> [--why W] [--by NAME]
+```
+
+Use it to hold a run, for a release say, without stopping its orchestrator. Both queue in `levers/req-<n>.json`, as `hold` does: with no lock holder they apply at once, else at the orchestrator's next sweep. A pause counts from the moment it is asked, before the sweep.
+
+- While paused, `wave.sh dispatch` refuses new tickets and retries (exit 25) and `wave-width.sh pick` holds them. Workers in flight carry on and are verified, merged and closed as usual. An urgent ticket still dispatches on its slot.
+- `wave.sh status` and the run digest show `paused: <why>, since <time>`. Once nothing is in flight or left to merge, `status` says `next: parked`, waiting on the Artisan.
+- An orchestrator with nothing left to finish exits once `wave.sh park-idle` says `idle: paused`. The exit is clean and counts no restart.
+- `resume` lifts it; then `wave.sh launch` if no orchestrator is running. `resume` with no pause is refused (exit 6).
 
 ## Adding work
 
@@ -50,6 +104,28 @@ lever.sh urgent <run> <ticket> --model M --estimate-usd N [--title T] [--escalat
   | the Artisan merges the PR; then | `end-gate.sh urgent-finish <run> <t>` |
 
   `urgent-finish` merges `main` into the integration branch, runs the plan's **full suite** there (red undoes the merge, queues a decision, exit 7), marks the ticket merged and removes `in-run`. Then `wave.sh close <run> <t>` closes it on the tracker. A merge conflict with `main` gets the one `/artisan-agent:resolve-conflicts` try every merge gets: `urgent-finish` leaves the merge in progress, records it (`tickets.<t>.resolve`, with a `sync` block) and exits 11 naming the paths; then `wave.sh resolved <run> <t>` (adding `--gave-up` after UNRESOLVED) commits it and runs the full suite through the detached merge gate (exit 20 while it runs; `wave.sh merge <run> <t>` finishes it). Green marks the ticket shipped as above. A failed or already-used try, or a red suite, aborts or undoes the merge and queues an `exception` decision naming the ticket and paths (`wave.sh status` lists it); the urgent ticket is not blocked, its PR being merged.
+
+## Fast-track
+
+A fix that holds the run up ships to the default branch before the run carries on, on one approval of the Artisan's:
+
+```bash
+lever.sh fast-track <run> <ticket> --model M --estimate-usd N [urgent's options] [--requeue] [--why W]
+```
+
+It is the urgent path with a pause round it:
+
+1. The ticket becomes urgent (as `lever.sh urgent`, with the same refusals, checked before anything is paused) and the run is paused. Workers in flight finish; with `--requeue` each is stopped and its ticket queued again as `steer` does: no attempt charged, uncommitted work committed as WIP on its branch.
+2. It dispatches on the urgent slot, from `main`. While an orchestrator holds the lock, that orchestrator dispatches it at its next sweep; else the command runs `wave.sh dispatch`, and `wave.sh launch` follows.
+3. Once it passes verification: `end-gate.sh urgent-open`, the Artisan's `urgent-approve`, then `urgent-cut`, as for any urgent ticket.
+4. `lever.sh fast-track-finish <run> <ticket> [--timeout-minutes N]` does the rest:
+   - `end-gate.sh urgent-merge` merges the PR once every check on it has passed, then runs `end_gate.release_command` when one is recorded.
+   - `end-gate.sh urgent-finish` merges `main` into the integration branch and runs the full suite.
+   - It lifts the pause and runs `wave.sh relaunch`, or `wave.sh launch` when no orchestrator is running. Neither counts a restart. A pause made before the fast-track stays.
+
+   It exits as the step that failed (checks still running 19, conflicts 11, a red suite 7, the lock held 3). After fixing that, run it again; finished steps are skipped.
+
+`wave.sh status` shows `fast-track: #<t> at <step>; waits on <what>` until it has finished. The steps are dispatch, build, verify, end gate, PR, merge, sync and relaunch, plus blocked. The state file records them: `fast_track`, the ticket's status and `urgent_gates.<t>`. One fast-track is open at a time.
 
 ## Relaunching the orchestrator
 
