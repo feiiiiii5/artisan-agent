@@ -78,6 +78,7 @@ jobs:
     uses: watsonsoft/ci-shared/.github/workflows/runner-picker.yml@v1
     secrets:
       RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+      CI_SHARED_PROBE_TOKEN: ${{ secrets.CI_SHARED_PROBE_TOKEN }}
     with:
       force: ${{ inputs.runner == 'home-wsl' && 'pool' || ((inputs.runner == 'github' || inputs.runner == 'ubicloud') && 'fallback' || '') }}
 
