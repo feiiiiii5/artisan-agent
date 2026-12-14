@@ -946,6 +946,30 @@ STATE_JQ_DEFS='
 #     (closed on the tracker or out of the run) and total
 STATE_JQ_DEFS="$STATE_JQ_DEFS"'
   def urgent_queued: [.tickets | to_entries[] | select(.value.urgent == true and .value.status == "queued") | .key];
+  # The pause on the run (lever.sh pause), or null: a request in levers/ the
+  # sweep has not applied yet ($requests) is newer than the state.
+  def pause_now($requests):
+    . as $s
+    | ([$requests[] | select(.kind == "pause" or .kind == "resume")
+        | select(.id as $id | any($s.events[]?; .request == $id) | not)] | last) as $req
+    | if $req == null then $s.paused
+      elif $req.kind == "pause" then {why: $req.why, by: $req.by, since: $req.at} else null end;
+  def pause_line($p):
+    "paused: " + (if ($p.why // "") == "" then "no reason given" else $p.why end) + ", since \($p.since | todate)";
+  # A paused run with nothing left to finish: no worker in flight, no merge
+  # gate, no returned ticket still to verify or merge (a verified one the run
+  # cannot merge now does not count: an urgent one ships through its own end
+  # gate, and a red base parks merging but for its rework) and no urgent ticket
+  # to dispatch.
+  def pause_drained:
+    . as $s
+    | .merge_gate == null and .merge_batch == null
+    and ([.tickets[] | select(.urgent == true and .status == "queued" and .held == null)] | length) == 0
+    and ([.tickets[] | select(.status == "in_flight"
+                              )] | length) == 0
+    and ([.tickets | to_entries[] | .key as $t | .value | select(.status == "returned")
+          | select((verified_pass and (.urgent == true
+              or ($s.base_park != null and (($s.base_park.miss.rework // "") | tostring) != $t))) | not)] | length) == 0;
   def run_all_done:
     . as $s | out_of_run as $o
     | [.plan.scope[] as $t
@@ -999,6 +1023,8 @@ STATE_JQ_DEFS="$STATE_JQ_DEFS"'
       elif any(.decisions[]; .kind == "orchestrator-exit" and .status == "waiting") then {next: "decide", why: "orchestrator-exit"}
       elif .ci_park != null then {next: "parked", why: "ci"}
       elif .usage_park != null then {next: "parked", why: "usage"}
+      # lever.sh pause: what is in flight finishes first, then the run waits.
+      elif .paused != null and pause_drained and (run_all_done | not) then {next: "parked", why: "paused"}
       elif $rec and $p.reviews == null then {probe: "reviews"}
       elif $rec and $p.reviews then {next: "parked", why: "reviews"}
       # A red base pauses merging only: parked once nothing else can run.
@@ -1045,6 +1071,13 @@ STATE_TITLE_JQ_DEFS='
       elif (.plan.spec.title // "") != "" then {title: .plan.spec.title, more: ""}
       else {title: "run \(.run_id)", more: ""} end;
 '
+
+# The lever requests of the run (lever.sh hold, release, set, files, pause,
+# resume), oldest first, as a JSON list.
+state_lever_requests() { # run-dir
+  local f=
+  for f in "$1"/levers/req-*.json; do [ ! -f "$f" ] || cat "$f"; done | jq -sc .
+}
 
 # The run status file (#192): status.json beside the state file, one line of
 # JSON for a display (the Agent Cockpit) to read without a session. Its shape

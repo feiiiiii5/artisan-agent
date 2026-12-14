@@ -1,6 +1,6 @@
 # Levers on a running run
 
-How the Artisan changes a run that is already going (#76): **steering** a worker, **deciding** a waiting decision, **holding** a ticket, changing a **run number** or a ticket's **expected files**, **adding work**, and **urgent** tickets. Script: `${CLAUDE_PLUGIN_ROOT}/scripts/lever.sh`, with `wave.sh dispatch` and `end-gate.sh urgent-*`. Tested in `tests/levers.test.sh` and `tests/main-checkout.test.sh`. Skills cite this file rather than copying it.
+How the Artisan changes a run that is already going (#76): **steering** a worker, **deciding** a waiting decision, **holding** a ticket, **pausing** dispatch, changing a **run number** or a ticket's **expected files**, **adding work**, and **urgent** tickets. Script: `${CLAUDE_PLUGIN_ROOT}/scripts/lever.sh`, with `wave.sh dispatch` and `end-gate.sh urgent-*`. Tested in `tests/levers.test.sh` and `tests/main-checkout.test.sh`. Skills cite this file rather than copying it.
 
 ## Steering
 
@@ -53,6 +53,20 @@ Each queues a request in `levers/req-<n>.json`, as `add` does. With no lock hold
 - **hold** keeps one ticket back: it is not dispatched or retried, and `wave-width.sh pick` prints `held #<t>: held by the Artisan: <why>`. A hold counts from the moment it is asked, before the sweep. A worker already in flight carries on. **release** lifts it. A run whose queued tickets are all held drains as for any other held queue.
 - **set** takes the keys and value checks of `state.sh override`. A bad key or value is refused at once, with nothing queued.
 - **files** replaces the ticket's expected files, as `state.sh set-plan <ticket> expected_files` does. A ticket outside the run is refused (exit 6), and the refusal is printed and logged as `lever-refused`.
+
+## Pausing and resuming
+
+```bash
+lever.sh pause <run> [--why W] [--by NAME]
+lever.sh resume <run> [--why W] [--by NAME]
+```
+
+Use it to hold a run, for a release say, without stopping its orchestrator. Both queue in `levers/req-<n>.json`, as `hold` does: with no lock holder they apply at once, else at the orchestrator's next sweep. A pause counts from the moment it is asked, before the sweep.
+
+- While paused, `wave.sh dispatch` refuses new tickets and retries (exit 25) and `wave-width.sh pick` holds them. Workers in flight carry on and are verified, merged and closed as usual. An urgent ticket still dispatches on its slot.
+- `wave.sh status` and the run digest show `paused: <why>, since <time>`. Once nothing is in flight or left to merge, `status` says `next: parked`, waiting on the Artisan.
+- An orchestrator with nothing left to finish exits once `wave.sh park-idle` says `idle: paused`. The exit is clean and counts no restart.
+- `resume` lifts it; then `wave.sh launch` if no orchestrator is running. `resume` with no pause is refused (exit 6).
 
 ## Adding work
 

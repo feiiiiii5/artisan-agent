@@ -1032,6 +1032,20 @@ test_the_restart_cap_comes_from_the_config() {
   assert_one_exit_decision nonzero-exit
 }
 
+# #909: paused with nothing in flight, the orchestrator dispatches nothing and
+# exits cleanly: no restart, no decision, the ticket still queued.
+test_an_orchestrator_of_a_paused_run_exits_cleanly_without_a_restart() {
+  setup_wave
+  printf '"$S/lever.sh" pause "$R" --why release >/dev/null\n' >"$TEST_TMPDIR/pause.sh"
+  export ORCH_BEFORE="$TEST_TMPDIR/pause.sh"
+  RESTARTS=2 exit_wave
+  assert_contains "$STATUS_OUT" "next: parked"
+  assert_contains "$STATUS_OUT" "paused: release"
+  assert_eq true "$(state_get '.orchestrators | last | .exit.clean')"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "orchestrator-restart")] | length')"
+}
+
 # #823: parked on CI with one returned ticket still without a verifier, the
 # orchestrator exits cleanly (naming the park), counts no restart and leaves
 # the ticket returned for the next orchestrator.

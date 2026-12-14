@@ -944,3 +944,69 @@ test_a_run_whose_queued_tickets_are_all_held_says_so_rather_than_launch() {
   "$L" hold "$RUN_DIR" 1 >/dev/null
   assert_contains "$("$W" status "$RUN_DIR" 2>&1)" "held by the Artisan"
 }
+
+# --------------------------------------------------------- pause and resume
+
+test_a_paused_run_refuses_a_queued_ticket_and_a_retry_and_still_dispatches_an_urgent_one() {
+  setup_levers '["1","2"]'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.frontier = ["1", "2"]'
+  "$L" pause "$RUN_DIR" --why "release 1.2" >/dev/null
+  assert_status 25 "$W" dispatch "$RUN_DIR" 1
+  assert_contains "$("$W" dispatch "$RUN_DIR" 1 2>&1 || true)" "paused: release 1.2"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].attempts = 1 | .tickets["1"].failures = [{reason: "x", attempt: 1}]'
+  assert_status 25 "$W" dispatch "$RUN_DIR" 1
+  assert_eq "" "$("$PLUGIN_ROOT/scripts/wave-width.sh" pick "$RUN_DIR" 2>/dev/null)"
+  "$L" urgent "$RUN_DIR" 3 --model claude-sonnet-5-5 --estimate-usd 0.25 --expected-files c/x.sh >/dev/null
+  assert_eq "3" "$("$PLUGIN_ROOT/scripts/wave-width.sh" pick "$RUN_DIR" 2>/dev/null)"
+  WORKER_SLEEP=30 "$W" dispatch "$RUN_DIR" 3 >/dev/null
+  "$L" resume "$RUN_DIR" >/dev/null
+  assert_eq "null" "$(jq -c .paused "$RUN_DIR/state.json")"
+  assert_contains "$("$PLUGIN_ROOT/scripts/wave-width.sh" pick "$RUN_DIR" 2>/dev/null)" "1"
+  assert_status 6 "$L" resume "$RUN_DIR"
+}
+
+test_a_pause_asked_while_another_pid_holds_the_lock_counts_at_once_and_joins_at_the_sweep() {
+  setup_levers
+  local holder=
+  holder=$(start_worker)
+  "$SCRIPTS/state.sh" unlock "$RUN_DIR"
+  "$SCRIPTS/state.sh" lock "$RUN_DIR" "$holder"
+  assert_contains "$(unset ARTISAN_WRITER_PID; "$L" pause "$RUN_DIR" --why hold-on --by Sam)" "next sweep"
+  assert_eq "null" "$(jq -c .paused "$RUN_DIR/state.json")"
+  assert_status 25 env ARTISAN_WRITER_PID="$holder" "$W" dispatch "$RUN_DIR" 1
+  ARTISAN_WRITER_PID=$holder "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  assert_eq "hold-on Sam" "$(jq -r '.paused | "\(.why) \(.by)"' "$RUN_DIR/state.json")"
+  assert_contains "$(unset ARTISAN_WRITER_PID; "$L" resume "$RUN_DIR")" "next sweep"
+  ARTISAN_WRITER_PID=$holder "$SCRIPTS/sweep.sh" "$RUN_DIR" --no-guard >/dev/null
+  assert_eq "null" "$(jq -c .paused "$RUN_DIR/state.json")"
+}
+
+test_status_and_the_digest_show_the_pause_and_an_idle_paused_orchestrator_exits() {
+  setup_levers
+  assert_status 1 "$W" park-idle "$RUN_DIR"
+  "$L" pause "$RUN_DIR" --why "release 1.2" >/dev/null
+  local out=
+  out=$("$W" status "$RUN_DIR" 2>&1)
+  assert_contains "$out" "paused: release 1.2, since 20"
+  assert_contains "$out" "next: parked"
+  assert_contains "$out" "waits on the Artisan"
+  assert_contains "$("$PLUGIN_ROOT/scripts/run-digest.sh" --run-dir "$RUN_DIR" --peek)" "paused: release 1.2, since 20"
+  assert_contains "$("$W" park-idle "$RUN_DIR")" "idle: paused"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "in_flight"'
+  assert_status 1 "$W" park-idle "$RUN_DIR"
+}
+
+test_a_paused_run_with_a_red_base_is_idle_and_parked_and_an_unswept_resume_ends_the_idle() {
+  setup_levers
+  "$L" pause "$RUN_DIR" --why release >/dev/null
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "returned" | .base_park = {ticket: "1", why: "red"}'
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].attempts = 1
+    | .tickets["1"].evidence = {attempt: 1, verdict: "pass"}'
+  assert_contains "$("$W" park-idle "$RUN_DIR")" "idle: paused"
+  local holder=
+  holder=$(start_worker)
+  "$SCRIPTS/state.sh" unlock "$RUN_DIR"
+  "$SCRIPTS/state.sh" lock "$RUN_DIR" "$holder"
+  ( unset ARTISAN_WRITER_PID; "$L" resume "$RUN_DIR" >/dev/null )
+  assert_status 1 "$W" park-idle "$RUN_DIR"
+}

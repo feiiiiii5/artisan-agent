@@ -39,6 +39,7 @@ Several tickets that passed verification together merge as one merge batch. Nami
 | 19 | parked on CI: CI gave no verdict | merge and dispatch nothing new until the Artisan clears it (`wave.sh unpark-ci`); the orchestrator finishes what is in flight and exits once `wave.sh park-idle` says idle (#823) |
 | 19, "the base is red" | the red gate's tests fail on the base too (#195): nobody is charged | merge nothing until the Artisan fixes the base and clears it (`wave.sh unpark-base`); dispatch carries on. A miss (#844, "a miss" in the line): merge its rework, whose merge clears the park |
 | 20 | the merge gate is still running (it runs detached; `merge` waits at most a minute) | `wait-any.sh --timeout 570` (one turn), then `wave.sh merge` again once it names the gate's `results/merge-…` or times out: it finishes the same gate, never a second one |
+| 25 | dispatch: the run is paused (`lever.sh pause`) | dispatch nothing but urgent tickets; finish what is in flight and exit once `wave.sh park-idle` says idle (#909) |
 
 ## A conflict: one try, then the Artisan
 

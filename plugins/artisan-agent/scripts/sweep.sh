@@ -208,7 +208,7 @@ lost_with_orchestrator() {
   case "$cls" in "failed vanished"*|"failed crashed"*) return 0 ;; *) return 1 ;; esac
 }
 
-# A request of lever.sh hold, release, set or files (#912). A refused one
+# A request of lever.sh hold, release, set, files (#912), pause or resume (#909). A refused one
 # changes nothing and is logged; either way its event names the request.
 LEVER_JQ='
   def lever_apply($q; $writer; $now):
@@ -220,6 +220,12 @@ LEVER_JQ='
         try (.plan |= run_override($q.key; $q.value | parse_value)
              | event({event: "override-set", key: $q.key, value: $q.value} + $ev; $now))
         catch refused(.)
+      elif $q.kind == "pause" then
+        .paused = {why: ($q.why // ""), by: $q.by, since: (.paused.since // $q.at)}
+        | event({event: "paused"} + $ev; $now)
+      elif $q.kind == "resume" then
+        if .paused == null then refused("the run is not paused")
+        else .paused = null | event({event: "resumed"} + $ev; $now) end
       elif .tickets[$q.ticket] == null or (.plan.scope | map(tostring) | index($q.ticket)) == null then
         refused("#\($q.ticket): it is not in the approved scope")
       elif $q.kind == "hold" then
@@ -248,7 +254,7 @@ sweep() {
   # Work the Artisan approved while a wave held the lock (lever.sh add and
   # urgent leave a request in levers/): it joins the run now.
   local req=
-  # The req- files (hold, release, set, files) come last, after the tickets
+  # The req- files (hold, release, set, files, pause, resume) come last, after the tickets
   # they may name have joined.
   for req in "$RUN_DIR"/levers/[!r]*.json "$RUN_DIR"/levers/req-*.json; do
     [ -f "$req" ] || continue
