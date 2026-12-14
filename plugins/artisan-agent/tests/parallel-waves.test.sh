@@ -690,6 +690,29 @@ test_a_not_completed_attempt_is_committed_as_wip_and_the_next_worker_starts_on_t
   assert_eq true "$(state_get '[.events[] | select(.event == "auto-retry")][0].automatic')"
 }
 
+# #982: a blocked result may leave uncommitted files. An Artisan-approved
+# retry should preserve those changes and release the old worktree.
+test_a_blocked_attempts_changes_survive_an_approved_retry() {
+  setup_waves 3 1
+  FAKE_CLAUDE_MODE=no-marker "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.1.exit.json"
+  local old= branch= result=
+  old=$(state_get '.tickets["1"].worktree')
+  branch=$(state_get '.tickets["1"].branch')
+  printf '%s\n' 'unfinished blocked work' >"$old/unfinished-blocked.txt"
+  result="$RUN_DIR/results/1.1.result.json"
+  printf '%s\n' '{"ticket":"1","status":"blocked","notes":"needs a decision"}' >"$result"
+  "$SCRIPTS/sweep.sh" "$RUN_DIR" >/dev/null
+  assert_eq blocked "$(status_of 1)"
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"].status = "queued"'
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.2.exit.json"
+  assert_eq "unfinished blocked work" "$(git -C "$PROJECT" show "refs/heads/$branch:unfinished-blocked.txt")"
+  assert_eq 1 "$(state_get '[.events[] | select(.event == "wip-commit" and .attempt == 1)] | length')"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "auto-retry")] | length')"
+  [ ! -e "$old" ] || fail "the old worktree was not released"
+}
+
 test_the_automatic_retry_respects_the_attempt_limit() {
   setup_waves 3 1
   "$SCRIPTS/state.sh" update "$RUN_DIR" '.plan.attempts_per_ticket = 1'

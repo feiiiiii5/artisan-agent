@@ -1442,7 +1442,7 @@ cmd_dispatch() {
   # uncommitted work is committed as WIP so a fresh worker can take the branch,
   # whoever asked for the retry. It is the ticket's one automatic retry when
   # none ran yet (recorded below, once the worktree is made).
-  local not_completed=false auto_retry=false lost=false
+  local not_completed=false auto_retry=false lost=false blocked=false
   if [ "$n" -gt 1 ]; then
     not_completed=$(get --arg t "$t" --argjson p "$((n - 1))" '[.tickets[$t].failures[] | select(.attempt == $p and .kind == "not-completed")] | length > 0')
     [ "$not_completed" = false ] || auto_retry=$(get --arg t "$t" '(.tickets[$t].auto_retry // null) == null')
@@ -1451,10 +1451,18 @@ cmd_dispatch() {
   # committed as WIP too.
   [ "$n" -le 1 ] || lost=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.tickets[$t].requeues // [] | .[]; .attempt == $p)')
   if [ -n "$prev" ] && [ -d "$prev" ]; then
+    # A blocked worker may leave edits for an explicitly queued retry (#982).
+    # The result event still identifies that attempt after the ticket is queued.
+    if [ "$n" -gt 1 ]; then
+      blocked=$(get --arg t "$t" --argjson p "$((n - 1))" 'any(.events[]; .event == "result" and .ticket == $t and .attempt == $p and .status == "blocked")')
+    fi
     # A retry continues the same branch in a fresh worktree; the old one must be clean.
-    if { [ "$not_completed" = true ] || [ "$lost" = true ]; } && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
+    if { [ "$not_completed" = true ] || [ "$lost" = true ] || [ "$blocked" = true ]; } && [ -n "$(git -C "$prev" status --porcelain 2>/dev/null)" ]; then
+      is_attempt_worktree "$prev" "$branch" \
+        || die "$prev is not the previous worktree for #$t on $branch; not touching it"
       local wip_why="ended without a completion line"
       [ "$lost" = false ] || wip_why="was lost and requeued"
+      [ "$blocked" = false ] || wip_why="reported blocked"
       if git -C "$prev" add -A >/dev/null 2>&1 \
         && git -C "$prev" commit -q -m "WIP: attempt $((n - 1)) of ticket $t $wip_why (automatic)" >/dev/null 2>&1; then
         apply 'event({event: "wip-commit", ticket: $t, attempt: ($n - 1), automatic: true,
