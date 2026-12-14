@@ -498,7 +498,7 @@ check_orchestrator_exit() { # id attempt wave classification
     | [.tickets | to_entries[] | .key as $t | .value as $k
      | select((($k.wave // 0) > 0 and $k.wave <= $w) or $k.dispatch_refused.wave == $w)
      | ($k | verified_pass) as $passed
-     | if $k.status == "queued" and $k.dispatch_refused.wave == $w and $s.ci_park == null and $s.base_park == null and $s.paused == null
+     | if $k.status == "queued" and $k.dispatch_refused.wave == $w and $s.ci_park == null and $s.base_park == null
        then {ticket: $t, why: "queued, its dispatch refused (exit \($k.dispatch_refused.exit))", cause: "dispatch-refused"}
        elif $k.status == "in_flight" then {ticket: $t, why: "in flight, no verdict", cause: "no-verdict"}
        elif $k.status != "returned" then empty
