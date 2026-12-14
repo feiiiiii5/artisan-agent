@@ -36,3 +36,4 @@ guard owner-text
 exclude project-setup a few static greps of the setup skill's own text (the old block text, the five questions, the CI hand-off); the file's tests are otherwise single-seam setup tests
 guard gnu-only
 guard selected-tests-command
+guard conflict-markers

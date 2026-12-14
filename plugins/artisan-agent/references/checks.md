@@ -47,6 +47,10 @@ Check results go into a results ledger in the run folder, `<run dir>/ledger/` (#
 
 **The verifier spot-checks one** (#547). `checks.sh run --reuse` looks for a green entry, offered for reuse here, for every recorded check it would run on its checkout's tree. With all of them there, it runs one, picked at random (`ARTISAN_SPOT_SEED` pins the pick), and takes the others from their entries (`reused: true`); `spot_check` says which ran and whether it agreed. When that one fails where its entry passed, every entry written by the same session (an entry's `writer`, `<ticket>.<attempt>`) is discarded and every other check runs too. `verify.sh judge` then files a `needs-triage` finding through `findings.sh`. Without full cover every check runs. Checks left to CI or the merge gate are no part of it.
 
+## Conflict markers
+
+The plugin's own suite also fails on a merge-conflict marker committed to any tracked file, naming the file and line (`tests/conflict-markers.test.sh`, a guard test, #981).
+
 ## Background priority
 
 Every suite and recorded check the pipeline starts on this machine runs at background priority (#248), so a wave's suites never take the machine from the Artisan's own apps. One entry per line:
