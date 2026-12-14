@@ -92,7 +92,9 @@
 #       ("next: wait (no waiter running: start wave.sh wait <run-dir> in the
 #       background)" while the orchestrator runs and no live wave.sh wait in
 #       waiter.pid waits on it, #237), then a
-#       ticket table, after a "Human checks: N open (next slice gate, end
+#       ticket table (a returned ticket's status is its stage: verifying,
+#       waiting for the merge gate, behind the tickets in it, or in the merge
+#       gate, #978), after a "Human checks: N open (next slice gate, end
 #       gate, or how many at each)" line when any is open (references/human-checks.md: a Human
 #       check is never waited on, so the run can be done with it open).
 #       Last comes the status view (stages.sh status, #710): a "Time by
@@ -1069,15 +1071,24 @@ EOF
 
 # ------------------------------------------------------------------ status
 
+# A returned ticket's status is its stage (#978, stages.sh), with the ticket
+# ahead of it at the merge gate; "returned" only when the stages cannot be read.
 ticket_table() {
-  jq -r '
+  local view=
+  view=$("$SCRIPT_DIR/stages.sh" json "$RUN_DIR" 2>/dev/null) || view=null
+  jq -r --slurpfile view <(printf '%s' "$view") '
+    def returned_status:
+      {verifying: "verifying", in_gate: "in the merge gate", waiting_on_review: "waiting on a review",
+       waiting_for_gate: ("waiting for the merge gate"
+         + (if .behind then " behind \(.behind)" else "" end))}[.stage // ""] // "returned";
     . as $s
     | ($s.plan.waves // []) as $w
     | "| Ticket | Wave | Model | Status |",
       "|---|---|---|---|",
       ( $s.plan.scope[] as $t | $s.tickets[$t] as $k | $s.plan.tickets[$t] as $p
         | ([$w | to_entries[] | select(.value | index($t)) | .key + 1] | first // "-") as $wave
-        | "| #\($t) (\($p.title // "untitled")) | \($wave) | \($p.model // "-") | \($k.status)"
+        | "| #\($t) (\($p.title // "untitled")) | \($wave) | \($p.model // "-") | "
+          + (if $k.status == "returned" then $view[0].tickets[$t] // {} | returned_status else $k.status end)
           + (if $k.status == "merged" then " as \($k.merge_commit[0:7])"
                 + (if $k.tracker_closed then ", closed" else ", not closed yet" end)
              elif $k.status == "blocked" then ": \($k.blocked_reason // ($k.failures | last | .reason) // "see decisions")"
