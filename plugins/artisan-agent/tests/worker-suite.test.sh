@@ -615,6 +615,9 @@ test_ws_a_green_joined_rerun_is_ledgered_under_each_checks_own_command() {
   touch "$TEST_TMPDIR/flaky"
   (cd "$W" && "$PLUGIN_ROOT/scripts/checks.sh" run --leave-ci >/dev/null) || true
   rm "$TEST_TMPDIR/flaky"
+  # The likely cause of the failure under load (#915): the wall clock stepped
+  # back during this run and a green entry was lost (#879).
+  clock_steps_back
   ws_run
   assert_eq 0 "$RC" "$OUT $(cat "$TEST_TMPDIR/ws.err")"
   assert_eq "suite-box true" "$(jq -r '"\(.where) \(.passed)"' <<<"$OUT")" "the red checks ran again, joined"
