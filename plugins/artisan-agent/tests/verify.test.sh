@@ -1053,6 +1053,7 @@ test_v_a_verifier_stopped_at_its_deadline_after_judging_a_criterion_unmet_fails_
   assert_eq 6 "$JUDGE_STATUS"
   assert_contains "$JUDGE_OUT" "It says hi"
   assert_eq 1 "$(state_get '.tickets["1"].failures | length')"
+  assert_eq true "$(state_get '.tickets["1"].verifications[0].stopped_at_deadline')"
   # The checks it never ran are recorded ones, and the evidence says so.
   assert_contains "$(state_get '.tickets["1"].evidence.checks.fallback')" "stopped at its deadline"
 }
@@ -1371,6 +1372,18 @@ test_v_the_verifier_judges_the_change_risk_runs_its_extra_tests_and_records_them
 [--max-budget-usd]
 [0.25]"
   assert_eq 0.03 "$(state_get '.tickets["1"].attempt_costs["verify.1.risk"]')" "the judgment's cost is the verifier's"
+}
+
+test_v_a_judgment_that_hits_its_budget_shows_in_the_evidence_report() { # #889
+  setup_wave
+  risk_project '{"risk": "low", "reason": "never read", "tests": []}'
+  printf '#!/bin/sh\ncat >/dev/null\necho '"'"'{"type": "result", "subtype": "error_max_budget_usd", "is_error": true, "total_cost_usd": 0.26}'"'"'\nexit 1\n' \
+    >"$TEST_TMPDIR/judge-bin/claude"
+  returned_ticket
+  "$SCRIPTS/verify.sh" start "$RUN_DIR" 1 >/dev/null
+  judge_verifier 1
+  assert_eq 'medium|budget' "$(state_get '.tickets["1"].evidence.risk | [.risk, .reason] | join("|")')"
+  assert_contains "$("$SCRIPTS/evidence.sh" comment "$RUN_DIR" 1)" "- **Change risk:** medium: budget"
 }
 
 test_v_a_red_extra_test_fails_every_criterion() {

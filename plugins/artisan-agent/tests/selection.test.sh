@@ -156,6 +156,7 @@ stub_claude() {
 #!/usr/bin/env bash
 printf '[%s]\n' "$@" >"$TEST_TMPDIR/claude.args"
 cat >"$TEST_TMPDIR/claude.prompt"
+printf '%s\n' "${DISABLE_PROMPT_CACHING:-}" >"$TEST_TMPDIR/claude.nocache"
 jq -n --rawfile j "$TEST_TMPDIR/judgment.json" '{type: "result", subtype: "success", is_error: false, total_cost_usd: 0.04,
   result: ("Here is my judgment:\n```json\n" + $j + "```")}'
 STUB
@@ -198,6 +199,12 @@ test_risk_runs_the_extra_tests_the_judgment_lists_and_not_the_floor_again() {
 [claude-sonnet-5-5]"
   assert_contains "$args" "[--max-budget-usd]
 [0.25]"
+  # One turn with no tool, MCP server or skill, so the input is the prompt's (#889).
+  assert_contains "$args" "[--tools]
+[]
+[--disable-slash-commands]"
+  assert_contains "$args" "[--strict-mcp-config]"
+  assert_eq 1 "$(cat "$TEST_TMPDIR/claude.nocache")" "prompt caching off: a one-turn call never reads the cache"
   prompt=$(cat "$TEST_TMPDIR/claude.prompt")
   assert_contains "$prompt" "+echo export v2" "the diff"
   assert_contains "$prompt" "the export writes JSON" "the ticket"
@@ -316,6 +323,39 @@ test_a_docs_only_change_is_low_by_the_generic_default_unless_an_area_floor_raise
   assert_eq medium "$(jq -r .risk "$TEST_TMPDIR/risk.json")"
 }
 
+test_a_judgment_that_hits_its_budget_is_recorded_with_reason_budget() { # #889
+  seed_repo
+  selection_on
+  stub_claude 'unused'
+  cat >"$TEST_TMPDIR/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+cat >/dev/null
+echo '{"type": "result", "subtype": "error_max_budget_usd", "is_error": true, "total_cost_usd": 0.26}'
+exit 1
+STUB
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq 'medium|budget|budget|0.26' \
+    "$(jq -r '[.risk, .reason, .judged.error, .judged.cost_usd] | map(tostring) | join("|")' "$TEST_TMPDIR/risk.json")"
+}
+
+test_the_judgments_prompt_is_capped_however_big_the_diff() { # #889
+  seed_repo
+  selection_on
+  stub_claude '{"risk": "low", "reason": "one line", "tests": []}'
+  head -c 300000 /dev/zero | tr '\0' 'x' | fold -w 100 >src/export.sh
+  printf 'echo billing v2\n' >src/zz-last.sh
+  git add -A
+  git commit -qm change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  local prompt=
+  prompt=$(cat "$TEST_TMPDIR/claude.prompt")
+  [ "$(wc -c <"$TEST_TMPDIR/claude.prompt")" -le 160000 ] || fail "the prompt is over its documented 160000 bytes"
+  assert_contains "$prompt" "[cut: " "says what was cut"
+  assert_contains "$prompt" "src/zz-last.sh" "a file past the cut is still named"
+}
+
 test_a_judgment_that_cannot_be_read_is_medium_and_says_why() {
   seed_repo
   selection_on
@@ -339,4 +379,44 @@ test_risk_judges_nothing_with_selection_off_or_no_command() {
   risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
   assert_contains "$(jq -r .reason "$TEST_TMPDIR/risk.json")" "test selection is off"
   [ ! -e "$TEST_TMPDIR/claude.args" ] || fail "judged with selection off"
+}
+
+# add_fixtures: a harness fixture that names run.sh, the test that runs it, and
+# a learned-floor entry and a guard list that name fixtures; committed.
+add_fixtures() {
+  mkdir -p tests/fixtures/harness
+  printf 'echo run\n' >tests/run.sh
+  printf '# run.sh: fails by design\nbash run.sh\nfalse\n' >tests/fixtures/harness/sample.test.sh
+  printf 'guard sample\n' >tests/fixtures/harness/guard.txt
+  printf '# run.sh: the harness, over fixtures/harness/sample.test.sh\nbash tests/run.sh tests/fixtures/harness\n' >tests/harness.test.sh
+  printf 'tests/run.sh tests/fixtures/harness/sample.test.sh\n' >>.artisan-agent/learned-floor.txt
+  git add -A
+  git commit -qm fixtures
+}
+
+test_a_test_file_under_a_fixtures_folder_is_never_in_the_floor() { # #877
+  seed_repo
+  add_fixtures
+  printf 'echo run v2\n' >tests/run.sh
+  git commit -qam change
+  assert_eq "tests/harness.test.sh
+tests/lint.test.sh" "$("$SEL" floor --base main~1)"
+  # A changed fixture selects the test that uses it, not itself.
+  printf '# changed\n' >>tests/fixtures/harness/sample.test.sh
+  git commit -qam fixture
+  assert_eq "tests/harness.test.sh
+tests/lint.test.sh" "$("$SEL" floor --base main~1)"
+}
+
+test_a_fixture_the_judgment_names_is_dropped_from_the_selection() { # #877
+  seed_repo
+  add_fixtures
+  selection_on
+  stub_claude '{"risk": "low", "reason": "one line", "tests": ["tests/fixtures/harness/sample.test.sh", "tests/billing.test.sh"]}'
+  printf 'echo export v2\n' >src/export.sh
+  git commit -qam change
+  risk || fail "risk failed: $(cat "$TEST_TMPDIR/risk.err")"
+  assert_eq "tests/billing.test.sh" "$(cat "$TEST_TMPDIR/ran.txt")"
+  assert_eq "tests/billing.test.sh" "$(jq -r '.tests | join(" ")' "$TEST_TMPDIR/risk.json")"
+  assert_not_contains "$(cat "$TEST_TMPDIR/claude.prompt")" "tests/fixtures/harness/sample.test.sh: " "not in the index"
 }

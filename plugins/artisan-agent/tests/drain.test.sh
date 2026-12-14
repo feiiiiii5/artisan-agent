@@ -747,3 +747,11 @@ test_the_thresholds_default_from_the_template() {
   assert_eq "drain 30% handoff" "$("$DRAIN" decide --tier chat --percent 30 --outstanding 0)"
   assert_eq "review 50% handoff risk-gate" "$("$DRAIN" decide --tier chat --percent 50 --outstanding 0)"
 }
+
+# #909: a paused run hands off to nobody, unless an urgent ticket is pending.
+test_a_hand_off_of_a_paused_run_launches_nothing_and_says_why() {
+  held_setup
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.paused = {why: "release", by: "Artisan", since: 0}'
+  assert_contains "$("$DRAIN" handoff "$RUN_DIR")" "none held: paused: release"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "handoff")] | length')"
+}

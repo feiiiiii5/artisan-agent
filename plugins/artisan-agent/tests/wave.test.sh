@@ -1036,6 +1036,20 @@ test_the_restart_cap_comes_from_the_config() {
   assert_one_exit_decision nonzero-exit
 }
 
+# #909: paused with nothing in flight, the orchestrator dispatches nothing and
+# exits cleanly: no restart, no decision, the ticket still queued.
+test_an_orchestrator_of_a_paused_run_exits_cleanly_without_a_restart() {
+  setup_wave
+  printf '"$S/lever.sh" pause "$R" --why release >/dev/null\n' >"$TEST_TMPDIR/pause.sh"
+  export ORCH_BEFORE="$TEST_TMPDIR/pause.sh"
+  RESTARTS=2 exit_wave
+  assert_contains "$STATUS_OUT" "next: parked"
+  assert_contains "$STATUS_OUT" "paused: release"
+  assert_eq true "$(state_get '.orchestrators | last | .exit.clean')"
+  assert_eq queued "$(state_get '.tickets["1"].status')"
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "orchestrator-restart")] | length')"
+}
+
 # #823: parked on CI with one returned ticket still without a verifier, the
 # orchestrator exits cleanly (naming the park), counts no restart and leaves
 # the ticket returned for the next orchestrator.
@@ -1216,6 +1230,49 @@ test_a_path_in_the_way_that_is_not_the_tickets_worktree_is_untouched() {
   assert_status 1 "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1
   assert_eq "refs/heads/other" "$(git -C "$wt" symbolic-ref HEAD)"
   assert_eq queued "$(state_get '.tickets["1"].status')"
+}
+
+# #977: an earlier run's agent/<t>, from another base, is moved aside by
+# attempt 1. earlier_runs_branch makes it and leaves its tip in OLD_TIP.
+OLD_TIP=
+earlier_runs_branch() {
+  local wt="$TEST_TMPDIR/earlier"
+  git -C "$PROJECT" worktree add -q -b agent/1 "$wt" main >/dev/null 2>&1
+  echo old >"$wt/old.txt"
+  git_quiet -C "$wt" add -A
+  git_quiet -C "$wt" commit -m "an earlier run's work"
+  OLD_TIP=$(git -C "$wt" rev-parse HEAD)
+  git -C "$PROJECT" worktree remove "$wt"
+}
+
+test_attempt_1_moves_an_earlier_runs_branch_aside_and_starts_from_the_integration_tip() {
+  setup_wave
+  earlier_runs_branch
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  local tip=""
+  tip=$(git -C "$PROJECT" rev-parse run/r1)
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null 2>"$TEST_TMPDIR/err"
+  wait_for "$RUN_DIR/results/1.1.exit.json" 60
+  assert_eq "$tip" "$(git -C "$PROJECT" rev-parse agent/1~1)" "the worker's commit sits on the integration tip"
+  assert_eq "$OLD_TIP" "$(git -C "$PROJECT" rev-parse stale/agent-1-r1)"
+  assert_contains "$(cat "$TEST_TMPDIR/err")" "moved agent/1 to stale/agent-1-r1"
+  assert_eq "agent/1 stale/agent-1-r1 $OLD_TIP" \
+    "$(state_get '.events[] | select(.event == "branch-moved" and .ticket == "1") | "\(.from) \(.to) \(.commit)"')"
+}
+
+test_attempt_2_reuses_attempt_1s_branch() {
+  setup_wave
+  "$SCRIPTS/wave.sh" start "$RUN_DIR" >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for_runner_gone 1.1
+  local first=""
+  first=$(git -C "$PROJECT" rev-parse agent/1)
+  "$SCRIPTS/state.sh" update "$RUN_DIR" '.tickets["1"] |= (.status = "queued" | .pid = null)' >/dev/null
+  "$SCRIPTS/wave.sh" dispatch "$RUN_DIR" 1 >/dev/null
+  wait_for "$RUN_DIR/results/1.2.exit.json" 60
+  git -C "$PROJECT" merge-base --is-ancestor "$first" agent/1 || fail "attempt 2 lost attempt 1's commit"
+  assert_status 1 git -C "$PROJECT" rev-parse -q --verify refs/heads/stale/agent-1-r1
+  assert_eq 0 "$(state_get '[.events[] | select(.event == "branch-moved")] | length')"
 }
 
 # #184: the orchestrator's runner judges its exit in its exit hook, so the
