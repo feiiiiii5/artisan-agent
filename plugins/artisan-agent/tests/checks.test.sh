@@ -378,6 +378,49 @@ test_c_a_clean_committed_checkout_writes_a_ledger_entry_per_check() {
   assert_eq false "$(jq -r .hermetic "$(printf '%s' "$out" | jq -r '.results[1].ledger')")" "the e2e check is non-hermetic"
 }
 
+test_c_ledger_names_corrupt_entries_and_refuses_reuse_or_write() {
+  ledger_project
+  ARTISAN_HOST_OS=linux "$CHECKS" run --dir p --in p --ledger led >/dev/null || fail "run failed"
+  printf '{not json\n' >led/000-corrupt.json
+  printf '{}\n{}\n' >led/001-two-records.json
+  local tree= rc=0
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  ARTISAN_HOST_OS=linux "$CHECKS" ledger --dir p --ledger led --tree "$tree" --command 'echo unit ok' >out 2>err || rc=$?
+  assert_eq 1 "$rc" "corrupt ledger cannot offer a possibly stale result"
+  assert_eq '' "$(cat out)"
+  assert_contains "$(cat err)" '000-corrupt.json'
+  assert_contains "$(cat err)" '001-two-records.json'
+  printf 'ok\n' >log
+  rc=0
+  ARTISAN_HOST_OS=linux "$CHECKS" record --dir p --in p --ledger led --commit HEAD --command 'echo unit ok' --exit-code 0 --log log >out 2>err || rc=$?
+  assert_eq 1 "$rc" "corrupt ledger cannot allocate the next sequence"
+  assert_eq '' "$(cat out)"
+  assert_contains "$(cat err)" '000-corrupt.json'
+  assert_eq 4 "$(find led -name '*.json' | wc -l | tr -d ' ')" "record did not write an entry"
+}
+
+test_c_ledger_distinguishes_missing_from_unreadable() {
+  ledger_project
+  local tree= out= rc=0
+  tree=$(git -C p rev-parse 'HEAD^{tree}')
+  out=$("$CHECKS" ledger --dir p --ledger led --tree "$tree" --command 'echo unit ok') || fail "missing ledger should be allowed"
+  assert_eq '[]' "$out"
+  mkfifo led
+  "$CHECKS" ledger --dir p --ledger led --tree "$tree" --command 'echo unit ok' >out 2>err || rc=$?
+  assert_eq 1 "$rc" "existing path that cannot be read as a directory"
+  assert_eq '' "$(cat out)"
+  assert_contains "$(cat err)" 'led'
+  if [ "$(id -u)" -ne 0 ]; then
+    mkdir blocked
+    chmod 000 blocked
+    rc=0
+    "$CHECKS" ledger --dir p --ledger blocked --tree "$tree" --command 'echo unit ok' >out 2>err || rc=$?
+    chmod 700 blocked
+    assert_eq 1 "$rc" "unreadable directory"
+    assert_contains "$(cat err)" 'blocked'
+  fi
+}
+
 test_c_a_dirty_worktree_writes_no_ledger_entry_and_says_why() {
   ledger_project
   echo scratch >p/untracked

@@ -123,7 +123,8 @@
 #       `checks.sh suite` does, is non-hermetic when any check it joins is,
 #       and needs what any of them needs. A command that is neither a
 #       recorded check nor such a join is non-hermetic.
-#       No ledger, or nothing in it: []. Exit 0, 2 without T, C or L.
+#       Missing or empty ledger: []. Exit 0, 1 for an unreadable directory
+#       or invalid entry (named on stderr), 2 without T, C or L.
 #   checks.sh record [--dir D] [--ledger L] --commit S --command C --exit-code N --log F [--host H] [--seconds N]
 #       writes the ledger entry for C run on S in a fresh clone of it (the
 #       worker's full suite, worker-suite.sh), so the suite's result is in the
@@ -373,14 +374,36 @@ ledger_open() {
   LEDGER_COMMIT=
 }
 
+# ledger_entries: read each entry once, naming all bad paths before failing.
+# A missing ledger is normal on the first run, but a bad ledger must not
+# offer a possibly older result or supply an incomplete sequence maximum.
+ledger_entries() {
+  if [ ! -e "$LEDGER" ] && [ ! -L "$LEDGER" ]; then return 0; fi
+  if [ ! -d "$LEDGER" ] || [ ! -r "$LEDGER" ] || [ ! -x "$LEDGER" ]; then
+    die "cannot read ledger directory: $LEDGER"
+  fi
+  local f="" entry="" rc=0
+  for f in "$LEDGER"/*.json; do
+    if [ ! -e "$f" ] && [ ! -L "$f" ]; then continue; fi
+    if [ -f "$f" ] && entry=$(jq -ces --arg f "$f" '
+        if length == 1 and (.[0] | type == "object") then {file: $f, entry: .[0]}
+        else empty end' "$f" 2>/dev/null); then
+      printf '%s\n' "$entry"
+    else
+      printf 'checks.sh: unreadable or invalid ledger entry: %s\n' "$f" >&2
+      rc=1
+    fi
+  done
+  return "$rc"
+}
+
 # next_seq: one more than the highest seq in the ledger (0 when none has one).
 # written_at has whole seconds, so two entries for one check and tree can
 # share it; seq puts the later one last (#747).
 next_seq() {
-  local f=""
-  for f in "$LEDGER"/*.json; do
-    if [ -f "$f" ]; then jq '.seq // 0' "$f"; fi
-  done | jq -s 'max // 0 | . + 1'
+  local entries=""
+  entries=$(ledger_entries) || return
+  printf '%s\n' "$entries" | jq -s 'map(.entry.seq // 0) | max // 0 | . + 1'
 }
 
 # LEDGER_ORDER: how ledger entries sort, oldest first: by seq, so a writer's
@@ -397,29 +420,28 @@ ledger_write() {
   # that is neither a recorded check nor a join of them can't be vouched for
   hermetic=$(printf '%s' "$1" | jq -r --arg c "$2" "$JOINED_JQ"'joined($c) | length > 0 and all(.[]; .hermetic != false)')
   key=$(ledger_key "$LEDGER_TREE" "$2" "$env")
-  cp "$6" "$LEDGER/$key.log"
   local writer="${ARTISAN_RESULT_FILE:-}" seq=""
   writer=${writer##*/}
-  seq=$(next_seq)
+  seq=$(next_seq) || return
+  cp "$6" "$LEDGER/$key.log" || return
   jq -n --argjson seq "$seq" --arg writer "${writer%.result.json}" --arg tree "$LEDGER_TREE" --arg commit "$LEDGER_COMMIT" --arg c "$2" --argjson env "$env" \
     --argjson hermetic "$hermetic" --argjson rc "$3" --arg r "$4" --argjson sec "$5" \
     --arg log "$LEDGER/$key.log" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     '{tree: $tree, commit: $commit, command: $c, environment: $env, hermetic: $hermetic,
       passed: ($rc == 0), exit_code: $rc, result: $r, seconds: $sec, log: $log, written_at: $at, seq: $seq,
       writer: (if $writer == "" then null else $writer end)}' \
-    >"$LEDGER/$key.json.tmp.$$"
-  mv "$LEDGER/$key.json.tmp.$$" "$LEDGER/$key.json"
+    >"$LEDGER/$key.json.tmp.$$" || return
+  mv "$LEDGER/$key.json.tmp.$$" "$LEDGER/$key.json" || return
   printf '%s\n' "$LEDGER/$key.json"
 }
 
 # offered json tree command: the ledger entries offered for reuse here, as
 # [{file, entry}], oldest first.
 offered() {
-  local env="" f=""
+  local env="" entries=""
   env=$(environment_of "$1" "$3")
-  for f in "$LEDGER"/*.json; do
-    if [ -f "$f" ]; then jq -c --arg f "$f" '{file: $f, entry: .}' "$f"; fi
-  done | jq -cs --arg t "$2" --arg c "$3" --argjson env "$env" \
+  entries=$(ledger_entries) || return
+  printf '%s\n' "$entries" | jq -cs --arg t "$2" --arg c "$3" --argjson env "$env" \
     '[.[] | select(.entry | .tree == $t and .command == $c
        and (.hermetic or (.environment.os == $env.os and .environment.needs == $env.needs)))]
      | sort_by(.entry | '"$LEDGER_ORDER"')'
@@ -465,7 +487,9 @@ cmd_record() {
   if [ -z "$HOST" ] || suite_host_is_local "$HOST"; then os=$(jq -nc --arg o "$(host_os)" '$o'); fi
   env=$(environment_of "$json" "$COMMAND" | jq -c --argjson os "$os" --arg h "$HOST" '.os = $os | .host = (if $h == "" then null else $h end)')
   last=$(awk 'NF { l = $0 } END { print l }' "$LOGFILE" | cut -c1-200)
-  jq -nc --arg e "$(ledger_write "$json" "$COMMAND" "$EXIT_CODE" "$last" "$SECONDS_TOOK" "$LOGFILE" "$env")" '{ledger: $e}'
+  local entry=""
+  entry=$(ledger_write "$json" "$COMMAND" "$EXIT_CODE" "$last" "$SECONDS_TOOK" "$LOGFILE" "$env") || return
+  jq -nc --arg e "$entry" '{ledger: $e}'
 }
 
 cmd_run() {
