@@ -549,6 +549,30 @@ test_c_a_command_that_is_no_recorded_check_nor_a_join_of_them_is_not_offered_in_
   assert_eq 1 "$(look linux)" "its own environment"
 }
 
+test_c_record_fails_when_the_ledger_entry_cannot_be_written() {
+  ledger_project
+  printf 'ok\n' >suite.log
+  mkdir led && chmod 555 led
+  local out="" rc=0
+  out=$("$CHECKS" record --dir p --in p --ledger led --commit HEAD --command 'echo unit ok' \
+    --exit-code 0 --seconds 1 --log suite.log 2>err) || rc=$?
+  chmod 755 led
+  [ "$rc" != 0 ] || fail "record exited 0 with nothing written: $out"
+  assert_contains "$(cat err)" "checks.sh: could not write the ledger entry"
+}
+
+test_c_run_says_why_when_a_ledger_entry_cannot_be_written() {
+  ledger_project
+  mkdir led && chmod 555 led
+  local out="" rc=0
+  out=$("$CHECKS" run --dir p --in p --ledger led 2>err) || rc=$?
+  chmod 755 led
+  assert_eq 0 "$rc" "the checks passed: $out $(cat err)"
+  assert_eq "true true" "$(printf '%s' "$out" | jq -r '[.results[].passed] | join(" ")')"
+  assert_eq null "$(printf '%s' "$out" | jq -c '.results[0].ledger')"
+  assert_contains "$(printf '%s' "$out" | jq -r '.results[0].ledger_why')" "could not write the ledger entry"
+}
+
 test_c_a_check_that_dirties_the_tree_writes_no_ledger_entry() {
   ledger_project
   printf '## Checks\n\n- `echo built >artifact`: x\n- `echo after`: x\n' >p/CODING_STANDARDS.md

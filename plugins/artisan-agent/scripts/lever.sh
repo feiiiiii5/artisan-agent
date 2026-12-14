@@ -41,12 +41,49 @@
 #       (gate-plan.sh names them all). They are recorded on the ticket and its
 #       end gate packet shows them under "Risk". No risk gate is opened: an
 #       urgent ticket has no dependents in the run to hold. 2: an unknown test.
+#   lever.sh decide <run-dir> <decision-id> <choice> [state.sh decide's options]
+#       answer a waiting decision. With no lock holder it is applied at once,
+#       as state.sh decide does; while a wave's orchestrator holds the lock it
+#       is left in levers/decide-<id>.json and that orchestrator's next sweep
+#       applies it. retry on a blocked ticket's exception decision queues the
+#       ticket for a fresh worker with --note as steering and one more attempt.
+#       Refused, with no lever file: 6, the decision is not waiting, has an
+#       open exception gate or is answered by another command; 2, the choice is
+#       not one for its kind, or a retry has no --note.
+#   lever.sh hold <run-dir> <ticket> [--why W]
+#   lever.sh release <run-dir> <ticket> [--why W]
+#       keep one ticket back, or let it go: a held ticket is not dispatched or
+#       retried (wave-width.sh); a worker already in flight carries on. 6: the
+#       ticket is not in the run.
+#   lever.sh set <run-dir> <key> <value> [--why W]
+#       change one run number, with state.sh override's keys and value checks
+#       (exit 1, and nothing queued, on a bad one).
+#   lever.sh files <run-dir> <ticket> <path>... [--why W]
+#       replace the ticket's expected_files, as state.sh set-plan does. 6: the
+#       ticket is not in the run; the refusal is printed and logged.
+#   lever.sh pause <run-dir> [--why W] [--by NAME]
+#   lever.sh resume <run-dir> [--why W] [--by NAME]
+#       stop dispatching, or start again. While paused wave.sh dispatch refuses
+#       (25) every ticket but an urgent one; workers in flight carry on. A
+#       pause counts from the moment it is asked. 6: resume with no pause.
+#       All six queue in levers/req-<n>.json and are applied by a sweep: at
+#       once, or the orchestrator's next while it holds the lock.
+#   lever.sh fast-track <run-dir> <ticket> --model M --estimate-usd N
+#                [urgent's options] [--requeue] [--why W]
+#       one approval (#911): pause the run and send the ticket as urgent does,
+#       on the urgent slot. --requeue stops every worker in flight and queues
+#       its ticket again, as steer does (no attempt charged, work kept as WIP).
+#       6: what urgent refuses, or a fast-track still open; nothing is paused.
+#   lever.sh fast-track-finish <run-dir> <ticket> [--timeout-minutes N]
+#       once its end gate is approved and its PR cut: end-gate.sh urgent-merge
+#       and urgent-finish, then resume and relaunch (or launch). A pause made
+#       before the fast-track stays. Exits as the step that failed; run again.
 #   lever.sh pending <run-dir>
 #       the urgent tickets still to dispatch, one per line (the orchestrator
 #       reads this after every sweep).
 #
 # A request made while a wave's orchestrator holds the state lock is left in
-# levers/<kind>-<ticket>.json and joins the run at that orchestrator's next
+# levers/<kind>-<ticket>.json (decide-<id>.json, req-<n>.json) and joins the run at that orchestrator's next
 # sweep (sweep.sh); the command says so.
 #
 # Exit status: 0 ok, 1 error, 2 usage, 3 the state lock is held (the request
@@ -59,6 +96,8 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/state-lib.sh
 . "$SCRIPT_DIR/lib/state-lib.sh"
+# shellcheck source=lib/config-lib.sh
+. "$SCRIPT_DIR/lib/config-lib.sh"   # run_override (lever.sh set)
 # shellcheck source=lib/wave-lib.sh
 . "$SCRIPT_DIR/lib/wave-lib.sh"
 # shellcheck source=lib/paths-lib.sh
@@ -195,7 +234,7 @@ warn_wide_overlap() {
   get -r --arg t "$1" --arg files "$2" "$PATHS_JQ"'
     . as $s | ($files | split(",") | map(select(. != ""))) as $mine
     | [.tickets | to_entries[] | select(.key != $t and .value.status == "queued") | .key] as $queued
-    | [$queued[] | select(. as $k | paths_overlap($mine; $s.plan.tickets[$k].expected_files // null) != null)]
+    | [$queued[] | select(. as $k | dispatch_overlap($mine; $s.plan.tickets[$k].expected_files // null; [$s] | one_entry_files) != null)]
     | if length * 2 <= ($queued | length) then empty
       else "lever.sh: warning: #\($t) overlaps \(length) of the \($queued | length) queued tickets, which are held while it runs: "
         + (sort_by(tonumber) | map("#" + .) | join(", ")) end' >&2
@@ -244,8 +283,8 @@ cmd_add() { # kind run-dir ticket ...
   mkdir -p "$RUN_DIR/levers"
   req="$RUN_DIR/levers/$kind-$t.json"
   jq -n --arg t "$t" --arg model "$model" --argjson est "$est" --arg title "$title" --arg minutes "$minutes" \
-    --arg files "$files" --arg priority "$priority" --arg by "$by" --arg kind "$kind" --argjson tests "$tests" '
-    {ticket: $t, model: $model, estimate_usd: $est, by: $by, urgent: ($kind == "urgent")}
+    --arg files "$files" --arg priority "$priority" --arg by "$by" --arg kind "$kind" --argjson tests "$tests" --argjson at "$(state_now)" '
+    {at: $at, ticket: $t, model: $model, estimate_usd: $est, by: $by, urgent: ($kind == "urgent")}
     + (if $title == "" then {} else {title: $title} end)
     + (if $minutes == "" then {} else {minutes: ($minutes | tonumber)} end)
     + (if $files == "" then {} else {expected_files: ($files | split(",") | map(select(. != ""))) } end)
@@ -264,9 +303,206 @@ cmd_add() { # kind run-dir ticket ...
   esac
 }
 
+cmd_decide() {
+  open_run "${1:-}"
+  local id="${2:-}" choice="${3:-}" no= req= rc=0 err=
+  state_is_uint "$id" && [ -n "$choice" ] || usage
+  shift 3
+  state_decision_record "$choice" "$@"
+  no=$(get -r --argjson id "$id" --argjson d "$DECISION_RECORD" \
+    "$STATE_JQ_DEFS"'decide_refusal($id; $d) | "\(.code) \(.why)"')
+  [ -z "$no" ] || state_die "${no%% *}" "lever.sh: ${no#* }"
+  err=$("$SCRIPT_DIR/state.sh" decide "$RUN_DIR" "$id" "$choice" "$@" 2>&1) || rc=$?
+  case "$rc" in
+    0) echo "decision $id answered: $choice." ;;
+    3) mkdir -p "$RUN_DIR/levers"
+       req="$RUN_DIR/levers/decide-$id.json"
+       jq -n --argjson id "$id" --argjson d "$DECISION_RECORD" --argjson now "$(state_now)" \
+         '{decision: $id, record: $d, at: $now}' >"$req.tmp.$$"
+       mv "$req.tmp.$$" "$req"
+       echo "recorded in levers/: the orchestrator holds the state lock and answers decision $id ($choice) at its next sweep." ;;
+    *) printf '%s\n' "$err" >&2; exit "$rc" ;;
+  esac
+}
+
+# request kind json: queue a hold, release, set, files, pause or resume request
+# and sweep.
+# The chat is the only writer of these files, so the count orders them.
+request() {
+  local kind="$1" body="$2" why="$3" id= n=1 req= rc=0 refusal=
+  mkdir -p "$RUN_DIR/levers"
+  while :; do
+    id=$(printf 'req-%06d' "$n")
+    req="$RUN_DIR/levers/$id.json"
+    [ -e "$req" ] || break
+    n=$((n + 1))
+  done
+  jq -n --arg id "$id" --arg kind "$kind" --arg why "$why" --argjson body "$body" \
+    '{id: $id, kind: $kind, by: "Artisan", why: $why} + $body' >"$req.tmp.$$"
+  mv "$req.tmp.$$" "$req"
+  run_sweep || rc=$?
+  case "$rc" in
+    0) refusal=$(get -r --arg id "$id" '.events[] | select(.request == $id and .event == "lever-refused") | .why')
+       [ -z "$refusal" ] || refuse "$refusal"
+       echo "recorded: $kind applied." ;;
+    3) echo "recorded in levers/: the orchestrator holds the state lock and applies the $kind at its next sweep." ;;
+    *) exit "$rc" ;;
+  esac
+}
+
+# in_the_run ticket: 0 when the ticket is in the run, or a queued add or
+# urgent request brings it in.
+in_the_run() {
+  [ -f "$RUN_DIR/levers/add-$1.json" ] || [ -f "$RUN_DIR/levers/urgent-$1.json" ] \
+    || [ "$(get --arg t "$1" '.plan.scope | map(tostring) | index($t) != null')" = true ]
+}
+
+cmd_hold() { # hold|release run-dir ticket [--why W]
+  local kind="$1" t= why=
+  shift
+  open_run "${1:-}"
+  t="${2:-}"
+  state_is_uint "$t" || usage
+  shift 2
+  if [ "${1:-}" = --why ]; then [ $# -eq 2 ] || usage; why=$2; shift 2; fi
+  [ $# -eq 0 ] || usage
+  in_the_run "$t" || refuse "#$t: it is not in the approved scope"
+  request "$kind" "$(jq -nc --arg t "$t" '{ticket: $t}')" "$why"
+}
+
+cmd_set() {
+  open_run "${1:-}"
+  local key="${2:-}" value="${3:-}" why= err=
+  [ $# -ge 3 ] && [ -n "$key" ] || usage
+  shift 3
+  if [ "${1:-}" = --why ]; then [ $# -eq 2 ] || usage; why=$2; shift 2; fi
+  [ $# -eq 0 ] || usage
+  err=$(jq --arg key "$key" --arg value "$value" \
+    "$CONFIG_JQ_DEFS"'.plan |= run_override($key; $value | parse_value)' "$FILE" 2>&1 >/dev/null) \
+    || die "${err#*): }"
+  request set "$(jq -nc --arg k "$key" --arg v "$value" '{key: $k, value: $v}')" "$why"
+}
+
+cmd_files() {
+  open_run "${1:-}"
+  local t="${2:-}" why=
+  local -a paths=()
+  state_is_uint "$t" || usage
+  shift 2
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --why) [ $# -ge 2 ] || usage; why=$2; shift 2 ;;
+      *) paths+=("$1"); shift ;;
+    esac
+  done
+  [ "${#paths[@]}" -gt 0 ] || usage
+  local body= rc=0
+  body=$(jq -nc --arg t "$t" '{ticket: $t, files: $ARGS.positional}' --args "${paths[@]}")
+  if in_the_run "$t"; then
+    request files "$body" "$why"
+  else
+    # Queued all the same, so that the refusal is on the record.
+    (request files "$body" "$why") >/dev/null 2>&1 || rc=$?
+    case "$rc" in 0 | 6) ;; *) exit "$rc" ;; esac
+    refuse "#$t: it is not in the approved scope"
+  fi
+}
+
+cmd_pause() { # pause|resume run-dir [--why W] [--by NAME]
+  local kind="$1" why= by=Artisan
+  shift
+  open_run "${1:-}"
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --why) [ $# -ge 2 ] || usage; why=$2; shift 2 ;;
+      --by) [ $# -ge 2 ] || usage; by=$2; shift 2 ;;
+      *) usage ;;
+    esac
+  done
+  request "$kind" "$(jq -nc --arg by "$by" --argjson at "$(state_now)" '{by: $by, at: $at}')" "$why"
+}
+
+# One approval (#911): the urgent path, with a pause round it. Every check is
+# the urgent path's own, made before anything is paused or stopped.
+cmd_fast_track() {
+  open_run "${1:-}"
+  local t="${2:-}" requeue=0 why= by=Artisan open= keep=false rc=0 other= out=
+  local -a pass=()
+  [ -n "$t" ] || usage
+  shift 2
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --requeue) requeue=1; shift ;;
+      --why) [ $# -ge 2 ] || usage; why=$2; shift 2 ;;
+      --by) [ $# -ge 2 ] || usage; by=$2; pass+=("$1" "$2"); shift 2 ;;
+      --approve) usage ;;
+      *) [ $# -ge 2 ] || usage; pass+=("$1" "$2"); shift 2 ;;
+    esac
+  done
+  [ -n "$why" ] || why="fast-track of #$t"
+  fields open keep -- "$STATE_JQ_DEFS"'[(fast_track_now($requests) | .ticket // ""), (pause_now($requests) != null)]' \
+    --argjson requests "$(state_lever_requests "$RUN_DIR")"
+  [ -z "$open" ] || refuse "#$open is being fast-tracked: finish it first (lever.sh fast-track-finish $RUN_DIR $open)"
+  # Refuses, before anything is paused, what lever.sh urgent refuses.
+  out=$(cmd_add urgent "$RUN_DIR" "$t" ${pass[@]+"${pass[@]}"}) || exit "$?"
+  printf '%s\n' "$out" | sed -n 1p
+  request pause "$(jq -nc --arg by "$by" --argjson at "$(state_now)" '{by: $by, at: $at}')" "$why" >/dev/null
+  request fast-track "$(jq -nc --arg t "$t" --arg by "$by" --argjson keep "$keep" '{ticket: $t, by: $by, keep_paused: $keep}')" "$why" >/dev/null
+  if [ "$requeue" -eq 1 ]; then
+    for other in $(get -r '.tickets | to_entries[] | select(.value.status == "in_flight" and .value.urgent != true) | .key'); do
+      (cmd_steer "$RUN_DIR" "$other" --note "Stopped so that #$t could be fast-tracked; carry on from the work on your branch.") \
+        || echo "lever.sh: warning: #$other was not requeued; steer it yourself (lever.sh steer)" >&2
+    done
+  fi
+  # While an orchestrator holds the lock, dispatching is its job.
+  run_sweep || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    echo "paused: the orchestrator records it and dispatches #$t on the urgent slot at its next sweep."
+    return 0
+  fi
+  [ "$rc" -eq 0 ] || exit "$rc"
+  "$SCRIPT_DIR/wave.sh" dispatch "$RUN_DIR" "$t" >/dev/null || rc=$?
+  case "$rc" in
+    0) echo "paused, and #$t is dispatched on the urgent slot. Next: wave.sh launch $RUN_DIR" ;;
+    9) echo "paused; #$t waits for the urgent slot." ;;
+    *) echo "lever.sh: paused and #$t recorded, but not dispatched; once fixed: wave.sh dispatch $RUN_DIR $t" >&2; exit "$rc" ;;
+  esac
+}
+
+# After the urgent end gate and its PR (#911): merge, sync main, resume and
+# relaunch. Safe to run again: each step done is skipped.
+cmd_fast_track_finish() {
+  open_run "${1:-}"
+  local t="${2:-}" open= keep= paused= status= rc=0 err=
+  [ -n "$t" ] || usage
+  shift 2
+  fields open keep paused status -- "$STATE_JQ_DEFS"'[(fast_track_now($requests) | .ticket // ""), (.fast_track.keep_paused // false),
+    (pause_now($requests) != null), (.tickets[$t].status // "")]' --arg t "$t" \
+    --argjson requests "$(state_lever_requests "$RUN_DIR")"
+  [ "$open" = "$t" ] || refuse "#$t is not being fast-tracked"
+  # Before anything outward: every step after the merge writes the state file.
+  run_sweep || { rc=$?; echo "lever.sh: an orchestrator holds the run; run this again once it has exited (idle: paused)" >&2; exit "$rc"; }
+  # Also after the sync, so a release that failed is tried again.
+  "$SCRIPT_DIR/end-gate.sh" urgent-merge "$RUN_DIR" "$t" "$@" || exit "$?"
+  if [ "$status" != merged ]; then
+    "$SCRIPT_DIR/end-gate.sh" urgent-finish "$RUN_DIR" "$t" || exit "$?"
+  fi
+  if [ "$keep" != true ] && [ "$paused" = true ]; then
+    request resume "$(jq -nc --argjson at "$(state_now)" '{at: $at}')" "fast-track of #$t shipped" >/dev/null
+  fi
+  err=$("$SCRIPT_DIR/wave.sh" relaunch "$RUN_DIR" --why "fast-track of #$t shipped" 2>&1) || rc=$?
+  # 6: none is running, so there is nothing to stop.
+  [ "$rc" -eq 6 ] || printf '%s\n' "$err"
+  [ "$rc" -ne 6 ] || { rc=0; "$SCRIPT_DIR/wave.sh" launch "$RUN_DIR" || rc=$?; }
+  [ "$rc" -eq 0 ] || exit "$rc"
+  request fast-track-done "$(jq -nc --arg t "$t" '{ticket: $t}')" "" >/dev/null
+  echo "fast-track of #$t finished$([ "$keep" != true ] || echo "; the run stays paused, as it was before"). Start wave.sh wait again."
+}
+
 cmd_pending() {
   open_run "${1:-}"
-  get -r '.tickets | to_entries[] | select(.value.urgent == true and .value.status == "queued") | .key'
+  get -r '.tickets | to_entries[] | select(.value.urgent == true and .value.status == "queued" and .value.held == null) | .key'
 }
 
 [ $# -ge 1 ] || usage
@@ -276,6 +512,15 @@ case "$cmd" in
   steer) cmd_steer "$@" ;;
   add) cmd_add add "$@" ;;
   urgent) cmd_add urgent "$@" ;;
+  decide) cmd_decide "$@" ;;
+  hold) cmd_hold hold "$@" ;;
+  release) cmd_hold release "$@" ;;
+  set) cmd_set "$@" ;;
+  files) cmd_files "$@" ;;
+  pause) cmd_pause pause "$@" ;;
+  resume) cmd_pause resume "$@" ;;
+  fast-track) cmd_fast_track "$@" ;;
+  fast-track-finish) cmd_fast_track_finish "$@" ;;
   pending) [ $# -eq 1 ] || usage; cmd_pending "$@" ;;
   *) usage ;;
 esac

@@ -272,7 +272,7 @@ cmd_check() {
 # hands-on ticket (set up, the plan's pick, or labelled ready-for-human as
 # the reconciler last read it: tickets.<t>.ready_for_human, #736), when a
 # gate the reconciler found it waiting on (tickets.<t>.gate_waits) is still
-# pending, when a blocker the state names
+# pending, when the Artisan holds it (lever.sh hold), when a blocker the state names
 # (plan.tickets.<t>.blocked_by or tickets.<t>.blocked_by) is blocked (failed
 # its attempts, or blocked by a decision) or merged under a pending gate or a
 # waiting legacy risk gate, or when such a blocker is itself queued and held.
@@ -289,6 +289,7 @@ HELD_JQ='
   | def blk($t): [(($s.plan.tickets[$t].blocked_by // []) + ($s.tickets[$t].blocked_by // []))[] | tostring] | unique;
     def urgent($t): $s.tickets[$t].urgent // false;
     def hands_on($t): $s | is_hands_on($t);
+    def artisan_held($t): $s.tickets[$t].held != null;
     def gate_ids($t):
       [($s.tickets[$t].gate_waits // [])[] | .id | select(. as $id | $pending | index($id) != null)]
       + [blk($t)[] | select($s.tickets[.].status? == "merged") | . as $b
@@ -299,6 +300,7 @@ HELD_JQ='
     def stuck($t): [blk($t)[] | select($s.tickets[.].status? == "blocked")];
     def direct($t):
       hands_on($t)
+      or artisan_held($t)
       or ((urgent($t) | not)
           and (any(($s.tickets[$t].gate_waits // [])[]; .id as $id | $pending | index($id) != null)
                or any(blk($t)[]; . as $b | $s.tickets[$b].status? == "merged"
@@ -308,6 +310,8 @@ HELD_JQ='
   if ($moving | length) > 0 or ($all | length) == 0 then empty
   elif .halted != null then {reason: "the run is \(halted_line)", tickets: $all}
   elif .ci_park != null then {reason: ci_park_line, tickets: $all}
+  elif .paused != null and ([$q[] | select(urgent(.) and (artisan_held(.) | not))] | length) == 0 then
+    {reason: "\(pause_line(.paused)); queued: \(tickets_line($q))", tickets: $q}
   elif $og != null then
     {reason: "the overrun gate \($og.id)\(if $og.issue then " (#\($og.issue))" else "" end) holds every dispatch; queued: \(tickets_line($q))",
      tickets: $q}
@@ -324,9 +328,10 @@ HELD_JQ='
             + (if ($d | index($t)) == null
                then "behind " + ([blk($t)[] | select(. as $b | $held | index($b) != null)] | map("#" + .) | join(", "))
                elif hands_on($t) then "the Artisan'"'"'s hands-on ticket"
+               elif artisan_held($t) then "held by the Artisan"
                else (gate_ids($t) + (stuck($t) | map("behind blocked #" + .))) | join(", ") end)
             + ")")) as $lines
-        | (all($q[]; . as $t | ($d | index($t)) == null or ((hands_on($t) or (stuck($t) | length) > 0) | not))) as $gates_only
+        | (all($q[]; . as $t | ($d | index($t)) == null or ((hands_on($t) or artisan_held($t) or (stuck($t) | length) > 0) | not))) as $gates_only
         | {reason: ((if $gates_only then "every queued ticket waits on a review gate: " else "no queued ticket can dispatch: " end)
                     + ($lines | join(", "))),
            tickets: $q}
